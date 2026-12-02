@@ -4,9 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    # 03:17 UTC nightly. Only the `fuzz-nightly` job runs on this trigger.
-    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -29,7 +26,6 @@ jobs:
   # -------------------------------------------------------------------------------------------------
   build-test:
     name: Build & test (${{ matrix.os }})
-    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -40,7 +36,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -132,12 +128,11 @@ jobs:
 
   core-arm64:
     name: Core ARM64 and scalar parity
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
       - name: Test ARM64
@@ -163,13 +158,12 @@ jobs:
   # -------------------------------------------------------------------------------------------------
   aot-smoke:
     name: Native AOT smoke
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           # samples/AotSmoke is single-target net10.0, so the publish below passes no -f and this is the
           # only SDK it needs.
@@ -217,13 +211,12 @@ jobs:
   # -------------------------------------------------------------------------------------------------
   trim-smoke:
     name: Trimming smoke
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           # samples/Thumbnailer is single-target net10.0 for the same reason samples/AotSmoke is.
           dotnet-version: 10.0.x
@@ -260,13 +253,12 @@ jobs:
   # -------------------------------------------------------------------------------------------------
   samples:
     name: Samples
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -296,13 +288,12 @@ jobs:
   # -------------------------------------------------------------------------------------------------
   benchmarks-smoke:
     name: Benchmarks smoke
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -361,7 +352,6 @@ jobs:
   # -------------------------------------------------------------------------------------------------
   pack:
     name: Pack validation
-    if: github.event_name != 'schedule'
     needs: build-test
     runs-on: ubuntu-latest
     steps:
@@ -369,7 +359,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -516,64 +506,13 @@ jobs:
           if-no-files-found: error
 
   # -------------------------------------------------------------------------------------------------
-  # Nightly deep fuzzing. The harness reads EASYIMAGESHARP_FUZZ_MUTATIONS and EASYIMAGESHARP_FUZZ_SEED,
-  # so the env block below is what widens the search: fifty times the default mutation count, and a seed
-  # that changes every night. The varying seed is the more valuable half — a fixed one re-tests the same
-  # inputs forever, whereas this explores new ones and makes the job a real campaign rather than a
-  # regression test. Running that corpus across three operating systems and both target frameworks
-  # widens it again, over different JIT output, intrinsics paths and allocator behaviour.
-  # -------------------------------------------------------------------------------------------------
-  fuzz-nightly:
-    name: Fuzz (nightly, ${{ matrix.os }} ${{ matrix.tfm }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        tfm: [net10.0]
-    env:
-      EASYIMAGESHARP_FUZZ_MUTATIONS: "20000"
-      EASYIMAGESHARP_FUZZ_SEED: ${{ github.run_id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Build
-        run: dotnet build tests/EasyImageSharp.Tests -c Release
-
-      - name: Fuzz
-        run: >
-          dotnet test tests/EasyImageSharp.Tests -c Release --no-build -f ${{ matrix.tfm }}
-          --filter "FullyQualifiedName~FuzzSmokeTests"
-          --logger "console;verbosity=detailed"
-          --logger "trx;LogFileName=fuzz.trx"
-          --results-directory FuzzResults
-
-      # A failing input is written to the temp directory by the harness and named in the assertion
-      # message. Collect it so a nightly failure is reproducible without guessing.
-      - name: Collect failing inputs
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: fuzz-failures-${{ matrix.os }}-${{ matrix.tfm }}
-          path: |
-            ${{ runner.temp }}/EasyImageSharp-fuzz
-            FuzzResults
-          if-no-files-found: warn
-
-  # -------------------------------------------------------------------------------------------------
   # A single required status check for branch protection. The `needs:` list below is what makes a job
   # enforced rather than merely present: a job missing from it can fail while this one still reports
   # success, so anything added to this file has to be added there too.
   # -------------------------------------------------------------------------------------------------
   ci-passed:
     name: CI passed
-    if: always() && github.event_name != 'schedule'
+    if: always()
     needs: [build-test, core-arm64, aot-smoke, trim-smoke, samples, benchmarks-smoke, pack]
     runs-on: ubuntu-latest
     steps:

@@ -638,8 +638,7 @@ pixel-accessing member throws `ObjectDisposedException`.
   lossy included — decodes byte-identically in the reference decoder; QOI output is byte-identical to the
   reference encoder.
 - **Hostile input.** Around 150 crafted corrupt-input cases and a seeded byte-mutation fuzz pass run on
-  every build, over seeds drawn from every fixture folder — including 15 deliberately malformed APNGs —
-  with a deeper nightly run across three operating systems and both frameworks.
+  every build, over seeds drawn from every fixture folder — including 15 deliberately malformed APNGs.
 - **Deployment shapes.** `samples/AotSmoke` publishes with `PublishAot` and exercises every codec,
   metadata path and processing stage in the published binary; `samples/Thumbnailer` publishes
   self-contained and trimmed and must produce no `IL####` warning at all.

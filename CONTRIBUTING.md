@@ -294,8 +294,7 @@ EASYIMAGESHARP_FUZZ_MUTATIONS=20000 EASYIMAGESHARP_FUZZ_SEED=$RANDOM \
 The seed is parsed as a `long` and narrowed, so a CI run identifier — GitHub's `run_id` overflows
 `Int32` — can be passed straight through instead of silently falling back to the default. The test
 writes its effective configuration to the test output, saying for each value whether it came from the
-environment or from the default, so a run that quietly ignored your variable is visible in the log. The
-nightly workflow passes both.
+environment or from the default, so a run that quietly ignored your variable is visible in the log.
 
 The seed corpus is drawn from the PNG, APNG, BMP, TIFF, TGA, Netpbm, QOI and ICO manifests — the
 deliberately malformed APNGs included — plus a handful of images this library's own encoders produce,
