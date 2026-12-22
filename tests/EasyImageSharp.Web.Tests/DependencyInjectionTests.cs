@@ -1,3 +1,4 @@
+using EasyImageSharp.Web.Tests;
 using EasyImageSharp.Formats;
 using EasyImageSharp.PixelFormats;
 using EasyImageSharp.Processing;
@@ -226,9 +227,9 @@ public class ServiceCollectionExtensionsTests
             .AddEasyImageSharp(configuration.GetSection("EasyImageSharp"))
             .BuildServiceProvider();
 
-        // IStartupValidator is what the generic host runs for ValidateOnStart.
+        // This is what the generic host runs for ValidateOnStart.
         OptionsValidationException ex = Assert.Throws<OptionsValidationException>(
-            () => provider.GetRequiredService<IStartupValidator>().Validate());
+            () => provider.ValidateOnStartup());
         Assert.Contains(ex.Failures, failure => failure.Contains(key, StringComparison.Ordinal));
     }
 
@@ -250,7 +251,7 @@ public class ServiceCollectionExtensionsTests
             .AddEasyImageSharp(configuration.GetSection("EasyImageSharp"))
             .BuildServiceProvider();
 
-        Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+        Assert.Throws<InvalidOperationException>(() => provider.ValidateOnStartup());
     }
 
     [Fact]
@@ -260,7 +261,7 @@ public class ServiceCollectionExtensionsTests
             .AddEasyImageSharp(o => o.MaxPixels = 10)
             .BuildServiceProvider();
 
-        provider.GetRequiredService<IStartupValidator>().Validate();
+        provider.ValidateOnStartup();
     }
 
     // ----- The limits are enforced -----

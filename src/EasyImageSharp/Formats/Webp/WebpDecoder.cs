@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using EasyImageSharp.Metadata;
 using EasyImageSharp.PixelFormats;
 
@@ -86,14 +87,14 @@ public sealed class WebpDecoder : IImageDecoder
         if (!file.IsAnimated)
         {
             WebpFrame only = file.Frames[0];
-            Rgba32[] pixels = DecodeFrame(data, only, options, out int width, out int height);
+            Span<Rgba32> pixels = DecodeFrame(data, only, options, out int width, out int height);
             if (only.Lossless && !file.HasAlpha)
             {
                 // The VP8L header declares the image opaque. A valid encoder only says so when every alpha is 255,
                 // but a damaged stream can still produce transparent pixels (an out-of-range colour index lands on
                 // the transparent-black padding of the palette). libwebp-based readers and browsers decode such a
                 // file to opaque RGB, so the declaration wins here too.
-                foreach (ref Rgba32 pixel in pixels.AsSpan())
+                foreach (ref Rgba32 pixel in pixels)
                 {
                     pixel.A = 255;
                 }
@@ -117,7 +118,7 @@ public sealed class WebpDecoder : IImageDecoder
         {
             budget.Add(file.Width, file.Height, "WebP");
             WebpFrame frame = file.Frames[i];
-            Rgba32[] pixels = DecodeFrame(data, frame, options, out int width, out int height);
+            Span<Rgba32> pixels = DecodeFrame(data, frame, options, out int width, out int height);
             if (width != frame.Width || height != frame.Height)
             {
                 throw new InvalidImageContentException(
@@ -162,24 +163,21 @@ public sealed class WebpDecoder : IImageDecoder
         meta.DisposalMethod = source.DisposeToBackground ? WebpDisposalMethod.DisposeToBackground : WebpDisposalMethod.DoNotDispose;
     }
 
-    private static ImageFrame<TPixel> CreateFrame<TPixel>(Rgba32[] pixels, int width, int height)
+    private static ImageFrame<TPixel> CreateFrame<TPixel>(ReadOnlySpan<Rgba32> pixels, int width, int height)
         where TPixel : unmanaged, IPixel<TPixel>
     {
         var frame = new ImageFrame<TPixel>(width, height);
-        ParallelRowIterator.IterateRows(width, height, (start, end) =>
+        for (int y = 0; y < height; y++)
         {
-            for (int y = start; y < end; y++)
-            {
-                OperationExecution.Checkpoint();
-                PixelOps.FromRgba32(pixels.AsSpan(y * width, width), frame.GetRowSpan(y));
-            }
-        });
+            OperationExecution.Checkpoint();
+            PixelOps.FromRgba32(pixels.Slice(y * width, width), frame.GetRowSpan(y));
+        }
 
         return frame;
     }
 
     /// <summary>Draws one decoded sub-frame onto the canvas, alpha-blending it when <paramref name="blend"/> is set.</summary>
-    private static void Compose(Rgba32[] canvas, int canvasWidth, int canvasHeight, Rgba32[] pixels, WebpFrame frame, bool blend)
+    private static void Compose(Rgba32[] canvas, int canvasWidth, int canvasHeight, ReadOnlySpan<Rgba32> pixels, WebpFrame frame, bool blend)
     {
         int x0 = frame.X;
         int y0 = frame.Y;
@@ -195,7 +193,7 @@ public sealed class WebpDecoder : IImageDecoder
             int dst = ((y0 + y) * canvasWidth) + x0;
             if (!blend)
             {
-                pixels.AsSpan(src, frame.Width).CopyTo(canvas.AsSpan(dst, frame.Width));
+                pixels.Slice(src, frame.Width).CopyTo(canvas.AsSpan(dst, frame.Width));
                 continue;
             }
 
@@ -253,19 +251,13 @@ public sealed class WebpDecoder : IImageDecoder
         }
     }
 
-    private static Rgba32[] DecodeFrame(byte[] data, WebpFrame frame, DecoderOptions options, out int width, out int height)
+    private static Span<Rgba32> DecodeFrame(byte[] data, WebpFrame frame, DecoderOptions options, out int width, out int height)
     {
         if (frame.Lossless)
         {
             uint[] argb = Vp8LDecoder.Decode(data, frame.BitstreamStart, frame.BitstreamLength, options, out width, out height);
-            var pixels = new Rgba32[argb.Length];
-            for (int i = 0; i < argb.Length; i++)
-            {
-                uint value = argb[i];
-                pixels[i] = new Rgba32((byte)(value >> 16), (byte)(value >> 8), (byte)value, (byte)(value >> 24));
-            }
-
-            return pixels;
+            Vp8LTransformsSimd.ArgbToRgba(argb);
+            return MemoryMarshal.Cast<uint, Rgba32>(argb.AsSpan());
         }
 
         Vp8Planes planes = Vp8Decoder.Decode(data, frame.BitstreamStart, frame.BitstreamLength, options);

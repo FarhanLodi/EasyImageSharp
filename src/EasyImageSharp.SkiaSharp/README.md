@@ -41,6 +41,6 @@ HarfBuzz shapes one run, supporting the scripts available in the supplied font. 
 
 ## Native deployment
 
-The package references SkiaSharp and SkiaSharp.HarfBuzz 4.153.1. Windows/macOS native dependencies follow those packages. Linux applications must add matching `SkiaSharp.NativeAssets.Linux` (or `.NoDependencies` for explicit font loading) and `HarfBuzzSharp.NativeAssets.Linux` matching the transitive HarfBuzzSharp version. Native AOT and each deployment RID require separate application validation; core AOT smoke results do not certify this optional package.
+The package references SkiaSharp and SkiaSharp.HarfBuzz 4.159.0. Windows/macOS native dependencies follow those packages. Linux applications must add matching `SkiaSharp.NativeAssets.Linux` (or `.NoDependencies` for explicit font loading) and `HarfBuzzSharp.NativeAssets.Linux` matching the transitive HarfBuzzSharp version. Native AOT and each deployment RID require separate application validation; core AOT smoke results do not certify this optional package.
 
-Sources: [official SkiaSharp package and deployment guidance](https://www.nuget.org/packages/SkiaSharp/4.153.1), [official HarfBuzz integration](https://www.nuget.org/packages/SkiaSharp.HarfBuzz/4.153.1), [Skia color-space API](https://api.skia.org/classSkColorSpace.html).
+Sources: [official SkiaSharp package and deployment guidance](https://www.nuget.org/packages/SkiaSharp/4.159.0), [official HarfBuzz integration](https://www.nuget.org/packages/SkiaSharp.HarfBuzz/4.159.0), [Skia color-space API](https://api.skia.org/classSkColorSpace.html).

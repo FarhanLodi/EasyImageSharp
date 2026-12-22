@@ -3,14 +3,14 @@
 
 # Performance
 
-BenchmarkDotNet v0.15.8, 6-core AMD Ryzen 5 4600H with Radeon Graphics, .NET 10.0.11 (10.0.11, 10.0.1126.37416), Release.
+BenchmarkDotNet v0.15.8, 6-core AMD Ryzen 5 4600H with Radeon Graphics, .NET 10.0.16 (10.0.16, 10.0.1626.57010), Release.
 
 | Operation | Input | Time | Allocated |
 |---|---|---:|---:|
-| JPEG decode | 3032x2008 -> Rgba32 | 78.9 ms | 32.3 MB |
-| PNG decode | 3032x2008 -> Rgba32 | 131.3 ms | 27.2 MB |
-| Resize, bicubic x0.5 | 3032x2008 Rgba32 | 31.2 ms | 7.2 MB |
-| Resize, bicubic x0.5 | 3032x2008 L8 | 15.2 ms | 1.8 MB |
-| Grayscale, in place | A4 at 300 DPI, L8 | 1.9 ms | 4.6 KB |
-| Otsu threshold, in place | A4 at 300 DPI, L8 | 4.9 ms | 12 KB |
-| Load -> resize -> save | 20 JPEGs | 52.6 ms each (19 img/s) | 16.5 MB |
+| JPEG decode | 3032x2008 -> Rgba32 | 31.7 ms | 8.8 MB |
+| PNG decode | 3032x2008 -> Rgba32 | 83.1 ms | 6.3 KB |
+| Resize, bicubic x0.5 | 3032x2008 Rgba32 | 7.5 ms | 115 KB |
+| Resize, bicubic x0.5 | 3032x2008 L8 | 4.6 ms | 113 KB |
+| Grayscale, in place | A4 at 300 DPI, L8 | 2.0 ms | 4.9 KB |
+| Otsu threshold, in place | A4 at 300 DPI, L8 | 4.1 ms | 13 KB |
+| Load -> resize -> save | 20 JPEGs | 17.2 ms each (58 img/s) | 4.0 MB |

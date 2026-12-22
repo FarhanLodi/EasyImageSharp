@@ -774,7 +774,7 @@ public class CorruptInputTests
 
     [Theory]
     [InlineData(259, 2)]     // CCITT
-    [InlineData(259, 6)]     // old-style JPEG
+    [InlineData(259, 34661)] // JBIG
     [InlineData(259, 34712)] // JPEG 2000
     [InlineData(262, 6)]     // YCbCr on a single-sample page
     [InlineData(262, 5)]     // CMYK on a single-sample page

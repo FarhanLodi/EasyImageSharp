@@ -96,6 +96,43 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
     private int skipProba;
     private int filterLevel;
 
+    public Vp8Encoder()
+    {
+    }
+
+    /// <summary>
+    /// Creates a worker that chooses modes for some of <paramref name="frame"/>'s macroblock rows. It has its own
+    /// scratch buffers and left context, reads the frame's planes and cost tables, and writes the frame's
+    /// per-macroblock results and row-above context.
+    /// </summary>
+    private Vp8Encoder(Vp8Encoder frame)
+    {
+        this.probas = frame.probas;
+        this.levelCosts = frame.levelCosts;
+        this.segment = frame.segment;
+        this.planeY = frame.planeY;
+        this.planeU = frame.planeU;
+        this.planeV = frame.planeV;
+        this.topY = frame.topY;
+        this.topU = frame.topU;
+        this.topV = frame.topV;
+        this.topNz = frame.topNz;
+        this.intraTop = frame.intraTop;
+        this.mbModes = frame.mbModes;
+        this.mbUvMode = frame.mbUvMode;
+        this.mbIsI4x4 = frame.mbIsI4x4;
+        this.mbSkip = frame.mbSkip;
+        this.levels = frame.levels;
+        this.width = frame.width;
+        this.height = frame.height;
+        this.uvWidth = frame.uvWidth;
+        this.uvHeight = frame.uvHeight;
+        this.mbW = frame.mbW;
+        this.mbH = frame.mbH;
+        this.i4ModeCount = frame.i4ModeCount;
+        this.useRateDistortion = frame.useRateDistortion;
+    }
+
     /// <inheritdoc/>
     public byte[] EncodeKeyFrame(
         ReadOnlySpan<byte> y, ReadOnlySpan<byte> u, ReadOnlySpan<byte> v, int width, int height, int quality, int method)
@@ -316,19 +353,97 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
 
     // ----- Macroblock loop -----
 
+    /// <summary>
+    /// Chooses the modes and quantises every macroblock. A macroblock depends on its left neighbour and on the ones
+    /// above and above-right, so rows can run at the same time as long as each stays two macroblocks behind the row
+    /// above it. The decisions, and therefore the output, are the same for any number of threads.
+    /// </summary>
     private void EncodeMacroblocks()
     {
-        for (int mbY = 0; mbY < this.mbH; mbY++)
+        Configuration configuration = OperationExecution.Current?.Configuration ?? Configuration.Default;
+        long pixels = (long)this.width * this.height;
+        int workers = (int)Math.Min(
+            Math.Min(configuration.MaxDegreeOfParallelism, pixels / Math.Max(1, configuration.MinimumPixelsPerTask)),
+            Math.Min(this.mbH, (this.mbW + 1) / 2));
+        if (workers <= 1)
         {
-            this.StartRow(mbY);
-            for (int mbX = 0; mbX < this.mbW; mbX++)
+            for (int mbY = 0; mbY < this.mbH; mbY++)
             {
-                this.SetupContext(mbX, mbY);
-                this.ImportSource(mbX, mbY);
-                this.EncodeMacroblock(mbX, mbY);
-                this.SaveTopContext(mbX);
+                OperationExecution.Checkpoint();
+                this.StartRow(mbY);
+                for (int mbX = 0; mbX < this.mbW; mbX++)
+                {
+                    this.EncodeMacroblockAt(mbX, mbY);
+                }
             }
+
+            return;
         }
+
+        // Rows are claimed in order, so the row above a claimed row is always finished or being worked on.
+        // Each row's progress sits on a cache line of its own.
+        const int Spacing = 32;
+        var finished = new int[this.mbH * Spacing];
+        int nextRow = -1;
+        bool failed = false;
+        Parallel.For(
+            0,
+            workers,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = workers,
+                CancellationToken = OperationExecution.Current?.CancellationToken ?? default,
+            },
+            _ =>
+            {
+                try
+                {
+                    var worker = new Vp8Encoder(this);
+                    for (int mbY = Interlocked.Increment(ref nextRow); mbY < this.mbH; mbY = Interlocked.Increment(ref nextRow))
+                    {
+                        OperationExecution.Checkpoint();
+                        worker.StartRow(mbY);
+                        int available = mbY == 0 ? this.mbW : 0;
+                        for (int mbX = 0; mbX < this.mbW; mbX++)
+                        {
+                            int needed = Math.Min(mbX + 2, this.mbW);
+                            if (available < needed)
+                            {
+                                // Let the row above get a little further ahead than strictly needed, so that the two
+                                // do not hand over at every macroblock. Never sleep: the wait is microseconds long.
+                                needed = Math.Min(mbX + 10, this.mbW);
+                                var wait = default(SpinWait);
+                                while ((available = Volatile.Read(ref finished[(mbY - 1) * Spacing])) < needed)
+                                {
+                                    if (Volatile.Read(ref failed))
+                                    {
+                                        return;
+                                    }
+
+                                    wait.SpinOnce(sleep1Threshold: -1);
+                                }
+                            }
+
+                            worker.EncodeMacroblockAt(mbX, mbY);
+                            Volatile.Write(ref finished[mbY * Spacing], mbX + 1);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Release the rows below, which would otherwise wait for this one forever.
+                    Volatile.Write(ref failed, true);
+                    throw;
+                }
+            });
+    }
+
+    private void EncodeMacroblockAt(int mbX, int mbY)
+    {
+        this.SetupContext(mbX, mbY);
+        this.ImportSource(mbX, mbY);
+        this.EncodeMacroblock(mbX, mbY);
+        this.SaveTopContext(mbX);
     }
 
     /// <summary>Initialises the row's prediction context exactly as the decoder does at the start of a row.</summary>
@@ -437,7 +552,7 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
         long scoreI16 = this.PickBestIntra16(mbX, mbY, out int mode16);
         this.SaveLuma();
 
-        long scoreI4 = this.PickBestIntra4(mbX, mbY);
+        long scoreI4 = this.PickBestIntra4(mbX, mbY, scoreI16);
         bool useI4 = scoreI4 < scoreI16;
         if (!useI4)
         {
@@ -541,6 +656,13 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
 
             long distortion = Vp8EncoderDsp.Sse(this.source, YOff, this.work, YOff, 16);
             int header = I16ModeCostTable[mode];
+
+            // The rate can only add to this, so a mode that already loses needs no rate estimate.
+            if (((long)header * lambda) + (256 * distortion) >= best)
+            {
+                continue;
+            }
+
             int rate = this.useRateDistortion ? this.CostLuma16(mbX, this.i16Levels) : 0;
             long score = ((long)(rate + header) * lambda) + (256 * distortion);
             if (score < best)
@@ -568,7 +690,11 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
         return bestModeScore;
     }
 
-    private long PickBestIntra4(int mbX, int mbY)
+    /// <summary>
+    /// Scores the best 4x4 prediction of the macroblock. The score only grows from block to block, so the search
+    /// stops, returning <see cref="long.MaxValue"/>, once it can no longer beat <paramref name="limit"/>.
+    /// </summary>
+    private long PickBestIntra4(int mbX, int mbY, long limit)
     {
         ReadOnlySpan<ushort> scan = Vp8EncoderTables.Scan;
         int lambda = this.segment.LambdaI4;
@@ -602,10 +728,19 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
                 Vp8Dsp.PredictLuma4(this.work, dst, mode);
                 Vp8EncoderDsp.FTransform(this.source, dst, this.work, dst, this.blockCoeffs, 0);
                 int last = this.segment.Y1.Quantize(this.blockCoeffs, 0, this.blockLevels, 0);
-                Vp8Dsp.TransformOne(this.blockCoeffs, 0, this.work, dst);
+                if (last >= 0)
+                {
+                    // With no coefficient left the reconstruction is the prediction itself.
+                    Vp8Dsp.TransformOne(this.blockCoeffs, 0, this.work, dst);
+                }
 
                 long distortion = Vp8EncoderDsp.Sse(this.source, dst, this.work, dst, 4);
                 int header = BModeCostTable[costOff + mode];
+                if (((long)header * lambda) + (256 * distortion) >= bestScore)
+                {
+                    continue;
+                }
+
                 int rate = this.useRateDistortion
                     ? Vp8Cost.ResidualCost(this.blockLevels, 0, 0, last, 3, ctx, this.probas, this.levelCosts)
                     : 0;
@@ -635,6 +770,10 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
             totalDistortion += bestDistortion;
             totalRate += bestRate;
             totalHeader += BModeCostTable[costOff + bestMode];
+            if (((long)(totalRate + totalHeader) * this.segment.LambdaMode) + (256 * totalDistortion) >= limit)
+            {
+                return long.MaxValue;
+            }
         }
 
         return ((long)(totalRate + totalHeader) * this.segment.LambdaMode) + (256 * totalDistortion);
@@ -666,6 +805,11 @@ internal sealed class Vp8Encoder : IVp8FrameEncoder
             long distortion = Vp8EncoderDsp.Sse(this.source, UOff, this.work, UOff, 8)
                 + Vp8EncoderDsp.Sse(this.source, VOff, this.work, VOff, 8);
             int header = UvModeCostTable[mode];
+            if (((long)header * lambda) + (256 * distortion) >= best)
+            {
+                continue;
+            }
+
             int rate = this.useRateDistortion ? this.CostUv(mbX, this.uvLevels) : 0;
             long score = ((long)(rate + header) * lambda) + (256 * distortion);
             if (score < best)

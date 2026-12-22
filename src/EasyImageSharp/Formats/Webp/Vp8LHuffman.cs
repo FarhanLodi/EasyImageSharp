@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace EasyImageSharp.Formats.Webp;
 
 /// <summary>One entry of a canonical Huffman lookup table: the code length (or the total length of a two-level lookup) and the symbol (or the offset of the second-level table).</summary>
@@ -78,6 +80,23 @@ internal sealed class HuffmanTree
         }
 
         return new HuffmanTree(table, size == 1 ? 0 : rootBits);
+    }
+
+    /// <summary>Decodes the symbol at the low end of <paramref name="bits"/>; the result carries the full length of its code.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public HuffmanCode Lookup(uint bits)
+    {
+        HuffmanCode[] codes = this.table;
+        int root = this.rootBits;
+        uint index = bits & this.rootMask;
+        HuffmanCode code = codes[index];
+        if (code.Bits <= root)
+        {
+            return code;
+        }
+
+        code = codes[index + code.Value + ((bits >> root) & ((1u << (code.Bits - root)) - 1))];
+        return new HuffmanCode(root + code.Bits, code.Value);
     }
 
     /// <summary>Decodes one symbol from the reader.</summary>

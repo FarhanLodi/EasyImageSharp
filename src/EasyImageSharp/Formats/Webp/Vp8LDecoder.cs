@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 
 namespace EasyImageSharp.Formats.Webp;
@@ -426,6 +427,15 @@ internal sealed class Vp8LDecoder
         int row = 0;
         HuffmanGroup group = this.groups[0];
 
+        if (BitConverter.IsLittleEndian && src < end)
+        {
+            this.DecodePixelsFast(data, end, width, mask, cache, cacheShift, ref src, ref lastCached, ref col, ref row);
+            if (src < end)
+            {
+                group = this.GetGroup(col, row);
+            }
+        }
+
         while (src < end)
         {
             if ((col & mask) == 0)
@@ -474,11 +484,7 @@ internal sealed class Vp8LDecoder
                     throw new InvalidImageContentException("VP8L backward reference points outside the image.");
                 }
 
-                for (int i = 0; i < length; i++)
-                {
-                    data[src + i] = data[src + i - distance];
-                }
-
+                CopyPixels(data, src, distance, length);
                 src += length;
                 col += length;
                 while (col >= width)
@@ -522,6 +528,224 @@ internal sealed class Vp8LDecoder
             else
             {
                 throw new InvalidImageContentException("Invalid VP8L symbol.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The bulk of <see cref="DecodeImageData"/>: the same symbol loop with the bit window held in locals and refilled
+    /// eight bytes at a time. It stops as soon as fewer than eight unread bytes are left - or at a symbol that is not
+    /// valid - and leaves the reader and the positions exactly in front of the next symbol, so the checked loop
+    /// finishes the stream and reports every error.
+    /// </summary>
+    private void DecodePixelsFast(
+        uint[] data, int end, int width, int mask, uint[]? cache, int cacheShift, ref int src, ref int lastCached, ref int col, ref int row)
+    {
+        const int LengthCodeLimit = NumLiteralCodes + NumLengthCodes;
+        Vp8LBitReader br = this.reader;
+        ReadOnlySpan<byte> input = br.Data;
+        int lastRefill = br.End - sizeof(ulong);
+        int pos = br.Position;
+        ulong window;
+        int bits = br.BitsInWindow;
+        int s = src;
+        int c = col;
+        int r = row;
+        int cached = lastCached;
+        HuffmanGroup group = this.GetGroup(c, r);
+
+        // The reader may hold a full 64 bits; the refill below needs room for at least one more.
+        Rewind(input, ref pos, ref bits, out window);
+
+        while (s < end && pos <= lastRefill)
+        {
+            if ((c & mask) == 0)
+            {
+                group = this.GetGroup(c, r);
+            }
+
+            // At least 56 bits: enough for a whole length/distance prefix pair or for three literal codes.
+            window |= BinaryPrimitives.ReadUInt64LittleEndian(input[pos..]) << bits;
+            pos += (63 - bits) >> 3;
+            bits |= 56;
+
+            HuffmanCode symbol = group.Green.Lookup((uint)window);
+            int code = symbol.Value;
+            if (code < NumLiteralCodes)
+            {
+                window >>= symbol.Bits;
+                bits -= symbol.Bits;
+                if (group.TrivialLiteral)
+                {
+                    data[s++] = group.LiteralArb | ((uint)code << 8);
+                }
+                else
+                {
+                    HuffmanCode red = group.Red.Lookup((uint)window);
+                    window >>= red.Bits;
+                    HuffmanCode blue = group.Blue.Lookup((uint)window);
+                    window >>= blue.Bits;
+                    bits -= red.Bits + blue.Bits;
+
+                    // Up to 45 of the 56 bits are gone; a 15-bit alpha code may need more than what is left.
+                    HuffmanCode alpha = group.Alpha.Lookup((uint)window);
+                    if (alpha.Bits > bits)
+                    {
+                        if (pos > lastRefill)
+                        {
+                            // Undo the literal: the checked loop re-reads it from its first bit.
+                            bits += symbol.Bits + red.Bits + blue.Bits;
+                            Rewind(input, ref pos, ref bits, out window);
+                            break;
+                        }
+
+                        window |= BinaryPrimitives.ReadUInt64LittleEndian(input[pos..]) << bits;
+                        pos += (63 - bits) >> 3;
+                        bits |= 56;
+                        alpha = group.Alpha.Lookup((uint)window);
+                    }
+
+                    window >>= alpha.Bits;
+                    bits -= alpha.Bits;
+                    data[s++] = ((uint)alpha.Value << 24) | ((uint)red.Value << 16) | ((uint)code << 8) | blue.Value;
+                }
+
+                if (++c < width)
+                {
+                    continue;
+                }
+
+                c = 0;
+                r++;
+            }
+            else if (code < LengthCodeLimit)
+            {
+                // Green code (15) + length extra bits (10) + distance code (15) fit; the distance extra bits (18) may not.
+                window >>= symbol.Bits;
+                bits -= symbol.Bits;
+                int length = CopyValue(code - NumLiteralCodes, ref window, ref bits);
+                HuffmanCode distanceSymbol = group.Distance.Lookup((uint)window);
+                window >>= distanceSymbol.Bits;
+                bits -= distanceSymbol.Bits;
+                if (bits < 18)
+                {
+                    // Bytewise, because there may be fewer than eight left. Missing bits read as zero here ...
+                    while (bits < 56 && pos < br.End)
+                    {
+                        window |= (ulong)input[pos++] << bits;
+                        bits += 8;
+                    }
+                }
+
+                int distance = PlaneCodeToDistance(width, CopyValue(distanceSymbol.Value, ref window, ref bits));
+
+                // ... and show up as a negative count, which only a truncated stream can cause.
+                if (bits < 0)
+                {
+                    throw new InvalidImageContentException("VP8L bitstream is truncated.");
+                }
+
+                if (s < distance || end - s < length)
+                {
+                    throw new InvalidImageContentException("VP8L backward reference points outside the image.");
+                }
+
+                CopyPixels(data, s, distance, length);
+                s += length;
+                c += length;
+                while (c >= width)
+                {
+                    c -= width;
+                    r++;
+                }
+
+                if (s < end && (c & mask) != 0)
+                {
+                    group = this.GetGroup(c, r);
+                }
+            }
+            else
+            {
+                int key = code - LengthCodeLimit;
+                if (cache is null || key >= cache.Length)
+                {
+                    break;
+                }
+
+                window >>= symbol.Bits;
+                bits -= symbol.Bits;
+                while (cached < s)
+                {
+                    CacheInsert(cache, cacheShift, data[cached++]);
+                }
+
+                data[s++] = cache[key];
+                if (++c < width)
+                {
+                    continue;
+                }
+
+                c = 0;
+                r++;
+            }
+
+            if (cache is not null)
+            {
+                while (cached < s)
+                {
+                    CacheInsert(cache, cacheShift, data[cached++]);
+                }
+            }
+        }
+
+        // Give whole unread bytes back so that the window only holds bits the reader has accounted for.
+        Rewind(input, ref pos, ref bits, out window);
+        br.Restore(pos, window, bits);
+        src = s;
+        col = c;
+        row = r;
+        lastCached = cached;
+    }
+
+    /// <summary>Moves <paramref name="pos"/> back over the whole bytes still in the window and rebuilds the window from the partial byte in front of it.</summary>
+    private static void Rewind(ReadOnlySpan<byte> input, ref int pos, ref int bits, out ulong window)
+    {
+        pos -= bits >> 3;
+        bits &= 7;
+        window = bits == 0 ? 0UL : (ulong)input[pos - 1] >> (8 - bits);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CopyValue(int symbol, ref ulong window, ref int bits)
+    {
+        if (symbol < 4)
+        {
+            return symbol + 1;
+        }
+
+        int extraBits = (symbol - 2) >> 1;
+        int value = ((2 + (symbol & 1)) << extraBits) + (int)(window & ((1UL << extraBits) - 1)) + 1;
+        window >>= extraBits;
+        bits -= extraBits;
+        return value;
+    }
+
+    /// <summary>LZ77 copy of pixels that may overlap their source, in which case the pattern repeats.</summary>
+    private static void CopyPixels(uint[] data, int position, int distance, int length)
+    {
+        if (distance >= length)
+        {
+            data.AsSpan(position - distance, length).CopyTo(data.AsSpan(position, length));
+        }
+        else if (distance == 1)
+        {
+            data.AsSpan(position, length).Fill(data[position - 1]);
+        }
+        else
+        {
+            for (int i = 0; i < length; i++)
+            {
+                data[position + i] = data[position + i - distance];
             }
         }
     }
@@ -615,8 +839,8 @@ internal sealed class Vp8LDecoder
     }
 
     /// <summary>
-    /// Inverse predictor transform. With <paramref name="vector"/> set, runs of the modes that read only the row above
-    /// go through <see cref="Vp8LTransformsSimd.PredictRun"/>; every other pixel takes the scalar path.
+    /// Inverse predictor transform. With <paramref name="vector"/> set, whole runs of a tile go through
+    /// <see cref="Vp8LTransformsSimd.PredictRun"/> or <see cref="Vp8LTransformsSimd.PredictRunFromLeft"/>.
     /// </summary>
     internal static void PredictorInverse(uint[] pixels, int width, int height, int bits, uint[] modes, bool vector)
     {
@@ -649,10 +873,8 @@ internal sealed class Vp8LDecoder
                         continue;
                     }
 
-                    for (; x < tileEnd; x++)
-                    {
-                        PredictPixel(pixels, rowStart + x, width, mode);
-                    }
+                    Vp8LTransformsSimd.PredictRunFromLeft(pixels, rowStart + x, tileEnd - x, width, mode);
+                    x = tileEnd;
                 }
 
                 continue;

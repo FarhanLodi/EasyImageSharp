@@ -213,7 +213,7 @@ using Image<Rgb24> output = ImageModelRunner.Run(
 
 ## Requirements
 
-Targets **net8.0** and **net10.0**, and depends on `Microsoft.ML.OnnxRuntime`.
+Targets **net10.0** and **net11.0**, and depends on `Microsoft.ML.OnnxRuntime`.
 
 ## License
 

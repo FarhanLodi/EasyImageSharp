@@ -13,7 +13,7 @@ bridges — in one assembly, with no native dependencies and no licence key.
 [![NuGet downloads](https://img.shields.io/nuget/dt/EasyImageSharp.svg?label=downloads)](https://www.nuget.org/packages/EasyImageSharp)
 [![CI](https://github.com/FarhanLodi/EasyImageSharp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FarhanLodi/EasyImageSharp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/FarhanLodi/EasyImageSharp/blob/main/LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-8.0%20%7C%2010.0-512BD4.svg)](https://dotnet.microsoft.com/)
+[![.NET](https://img.shields.io/badge/.NET-10.0%20%7C%2011.0-512BD4.svg)](https://dotnet.microsoft.com/)
 
 </div>
 
@@ -31,15 +31,15 @@ image.Mutate(ctx => ctx.AutoOrient().Resize(800, 0));
 image.SaveAsWebp("thumbnail.webp");
 ```
 
-## Next release: 1.3.1
+## What's new
 
-1.2.0 (tensors, adaptive document preprocessing, precision geometry, bounded execution, TIFF regions,
-reduced-IDCT JPEG, LittleCMS and Skia/HarfBuzz adapters) is published on NuGet. The working tree targets
-**1.3.1**, which has not been published. It targets .NET 10 only and adds HDR and OpenEXR codecs, 12-bit,
-lossless and arithmetic-coded JPEG, BigTIFF writing, IPTC metadata, row-streaming `Image.Transcode`, managed
-vector drawing and font text, tone mapping, LUTs, denoising, smart crop, watermarks, placeholder hashes,
-quality metrics, telemetry, new AI operations, the `EasyImageSharp.Codecs` package (AVIF, JPEG XL and
-LittleCMS) and the `EasyImageSharp.Web` package (ASP.NET Core middleware and dependency injection).
+**1.4.0** adds a .NET 11 build of every package next to the .NET 10 one.
+
+**1.3.1** is the current release on NuGet. It added HDR and OpenEXR codecs, 12-bit, lossless and
+arithmetic-coded JPEG, BigTIFF writing, IPTC metadata, row-streaming `Image.Transcode`, managed vector
+drawing and font text, tone mapping, LUTs, denoising, smart crop, watermarks, placeholder hashes, quality
+metrics, telemetry, new AI operations, the `EasyImageSharp.Codecs` package (AVIF, JPEG XL and LittleCMS) and
+the `EasyImageSharp.Web` package (ASP.NET Core middleware and dependency injection).
 
 Start with the [capability matrix and recipes](docs/ADVANCED_IMAGING.md),
 the [changelog](CHANGELOG.md), and the
@@ -49,7 +49,7 @@ precision, mapping and native dependency limits; no library can guarantee correc
 ## Highlights
 
 - **Ten codecs, decode and encode.** PNG and APNG, JPEG (baseline, progressive, CMYK), WebP (lossy,
-  lossless, animated), GIF, BMP, TIFF (multi-page, CCITT G3/G4, JPEG-in-TIFF, and BigTIFF on read),
+  lossless, animated), GIF, BMP, TIFF (multi-page, CCITT G3/G4, JPEG-in-TIFF, BigTIFF),
   TGA, Netpbm, QOI and ICO/CUR.
 - **One managed assembly.** No native binaries and no per-architecture packages, so the same package
   publishes to Native AOT, trimmed, single-file, Alpine and ARM64 targets without a RID matrix.
@@ -112,7 +112,7 @@ dotnet add package EasyImageSharp          # core library
 dotnet add package EasyImageSharp.AI       # optional ONNX-powered operations
 ```
 
-Targets **.NET 10.0** (from 1.3.1; 1.2.0 remains available for .NET 8).
+Targets **.NET 10.0** and **.NET 11.0** (from 1.4.0; 1.3.1 targets .NET 10.0).
 
 ## Getting started
 
@@ -315,25 +315,26 @@ The `image[x, y]` indexer bounds-checks every access; prefer `ProcessPixelRows` 
 | Format | Decode | Encode |
 |---|---|---|
 | **PNG** | All colour types, bit depths 1/2/4/8/16, Adam7 interlacing, palette and colour-key transparency, and APNG animation with per-frame offsets, delays, disposal and blending | All colour types and bit depths, palette output via quantisation, Adam7, selectable filtering, and APNG output (truecolour or grayscale at 8/16 bits) |
-| **JPEG** | Baseline, extended sequential and progressive; all chroma subsampling with triangle upsampling for 4:2:2 and 4:2:0; restart markers; grayscale, YCbCr, RGB, Adobe CMYK and YCCK | Baseline and progressive, quality 1–100, 4:4:4 / 4:2:2 / 4:2:0 / 4:1:1 / 4:1:0, grayscale, RGB, CMYK, YCCK, optimised Huffman tables, restart intervals |
+| **JPEG** | Baseline, extended sequential and progressive; all chroma subsampling with triangle upsampling for 4:2:2 and 4:2:0; restart markers; grayscale, YCbCr, RGB, Adobe CMYK and YCCK | Baseline and progressive, quality 1–100, 4:4:4 / 4:2:2 / 4:2:0 / 4:1:1 / 4:1:0, grayscale, RGB, CMYK, YCCK, optimised Huffman tables (the default), restart intervals |
 | **WebP** | Lossy (VP8), lossless (VP8L), alpha, animation with offsets, blending and disposal | Lossy and lossless, near-lossless, alpha, animation, quality and effort levels |
 | **GIF** | GIF87a/89a, global and local palettes, interlacing, transparency, animation with disposal | LZW, global or per-frame palettes, transparency, delays, loop count |
 | **BMP** | 1/4/8-bit palette, 16/24/32-bit, bitfields and alpha bitfields, RLE8/RLE4, OS/2 headers, both row orders | 1/4/8-bit palette, 16-bit, 24-bit, 32-bit with alpha |
-| **TIFF** | Classic TIFF and BigTIFF, multi-page, both byte orders, strips and tiles, chunky and planar, None / LZW / Deflate / PackBits / CCITT G3 & G4 / JPEG, horizontal predictor, 1–32-bit samples (unsigned, signed, floating point), WhiteIsZero / BlackIsZero / palette / RGB(A) / CMYK / YCbCr / CIELab | Multi-page, None / LZW / Deflate / PackBits / CCITT G3 & G4, selectable bit depth, photometric and predictor |
+| **TIFF** | Classic TIFF and BigTIFF, multi-page, both byte orders, strips and tiles, chunky and planar, None / LZW / Deflate / PackBits / CCITT G3 & G4 / JPEG (also the old-style compression 6), horizontal predictor, 1–32-bit samples (unsigned, signed, floating point), WhiteIsZero / BlackIsZero / palette / RGB(A) / CMYK / YCbCr / CIELab | Classic TIFF and BigTIFF, multi-page, None / LZW / Deflate / PackBits / CCITT G3 & G4, selectable bit depth, photometric and predictor |
 | **TGA** | Types 1/2/3 and RLE variants, 8/15/16/24/32-bit, colour maps, either origin | 8/16/24/32-bit, raw or run-length |
 | **PNM** | P1–P6 (ASCII and binary) and P7 PAM, 8- and 16-bit | PBM / PGM / PPM, plain or binary |
 | **QOI** | Full specification | Byte-identical to the reference encoder |
 | **ICO / CUR** | Multi-image icons with embedded BMP or PNG entries | PNG or 32-bit BMP entries, cursors with hotspots |
 
-**BigTIFF is read, not written.** A version-43 file — 8-byte offsets, 64-bit directory entry counts,
+**BigTIFF is read and written.** A version-43 file — 8-byte offsets, 64-bit directory entry counts,
 20-byte entries and the `LONG8` / `SLONG8` / `IFD8` field types — decodes like any other TIFF, with EXIF
-and the rest of the metadata read at 64 bits. The encoder always writes classic TIFF. The regular decoder buffers encoded files and requires them below 2 GiB. The separate
+and the rest of the metadata read at 64 bits. The encoder writes classic TIFF and
+switches to BigTIFF when a file would not fit in 4 GiB; `TiffEncoder.Format` forces either. The regular decoder buffers encoded files and requires them below 2 GiB. The separate
 [seekable region reader](docs/tiff-region-decoding.md) reads supported strips/tiles using 64-bit offsets,
 including tiny regions from multi-gigabyte and gigapixel sources without materializing the entire page.
 
 **Not implemented**, and reported as `NotSupportedException` with a message naming the feature:
 progressive, lossless and hierarchical arithmetic-coded JPEG (sequential arithmetic coding, 12-bit and lossless
-Huffman JPEG are decoded from 1.3.1); old-style JPEG-in-TIFF (compression 6); JBIG. HEIC/HEIF is not planned
+Huffman JPEG are decoded); JBIG. HEIC/HEIF is not planned
 (patent-encumbered). AVIF and JPEG XL ship in the opt-in native `EasyImageSharp.Codecs` package.
 
 ## Processing
@@ -418,19 +419,37 @@ Vulnerability reports: see [SECURITY.md](https://github.com/FarhanLodi/EasyImage
 
 ## Performance
 
-BenchmarkDotNet v0.15.8, 6-core AMD Ryzen 5 4600H, .NET 10.0.11, Release.
+BenchmarkDotNet v0.15.8, 6-core AMD Ryzen 5 4600H, .NET 10.0.16, Release.
 
 | Operation | Input | Time | Allocated |
 |---|---|---:|---:|
-| JPEG decode | 3032×2008 → Rgba32 | 78.9 ms | 32.3 MB |
-| PNG decode | 3032×2008 → Rgba32 | 131.3 ms | 27.2 MB |
-| Resize, bicubic ×0.5 | 3032×2008 Rgba32 | 31.2 ms | 7.2 MB |
-| Resize, bicubic ×0.5 | 3032×2008 L8 | 15.2 ms | 1.8 MB |
-| Grayscale, in place | A4 at 300 DPI, L8 | 1.9 ms | 4.6 KB |
-| Otsu threshold, in place | A4 at 300 DPI, L8 | 4.9 ms | 12 KB |
-| Load → resize → save | 20 JPEGs | 52.6 ms each (19 img/s) | 16.5 MB |
+| JPEG decode | 3032×2008 → Rgba32 | 31.7 ms | 8.8 MB |
+| PNG decode | 3032×2008 → Rgba32 | 83.1 ms | 6.3 KB |
+| Resize, bicubic ×0.5 | 3032×2008 Rgba32 | 7.5 ms | 115 KB |
+| Resize, bicubic ×0.5 | 3032×2008 L8 | 4.6 ms | 113 KB |
+| Grayscale, in place | A4 at 300 DPI, L8 | 2.0 ms | 4.9 KB |
+| Otsu threshold, in place | A4 at 300 DPI, L8 | 4.1 ms | 13 KB |
+| Load → resize → save | 20 JPEGs | 17.2 ms each (58 img/s) | 4.0 MB |
 
-Every row comes from a named benchmark in `benchmarks/EasyImageSharp.Benchmarks`, measured against a
+Pixel buffers come from a pool, so repeated work does not show them as allocated.
+
+Against other libraries on the same machine, in milliseconds with default threading:
+
+| Operation | EasyImageSharp 1.4.0 | ImageSharp 3.1.12 | SkiaSharp 4.159.0 | Magick.NET 15.1.2 |
+|---|---:|---:|---:|---:|
+| JPEG decode | 31.5 | 29.0 | 42.6 | 38.5 |
+| PNG decode | 82.0 | 78.3 | 74.8 | 108.6 |
+| WebP decode, lossless | 107.1 | 187.1 | 97.2 | 131.8 |
+| Resize to half size | 7.4 | 26.5 | 52.1 | 117.3 |
+| JPEG encode, quality 80 | 11.1 | 29.1 | 87.9 | 43.8 |
+| PNG encode | 533.5 | 959.3 | 640.5 | 1484.9 |
+| WebP encode, quality 80 | 113.8 | 1502.3 | 375.4 | 414.7 |
+| JPEG to JPEG thumbnail | 16.8 | 18.9 | 24.0 | 40.9 |
+
+SkiaSharp's resize uses a different filter. One-core timings, file sizes, accuracy and how it was measured:
+[benchmarks/results/comparison.md](https://github.com/FarhanLodi/EasyImageSharp/blob/main/benchmarks/results/comparison.md).
+
+Every row of the first table comes from a named benchmark in `benchmarks/EasyImageSharp.Benchmarks`, measured against a
 corpus that a script rebuilds from nothing, so the table is a claim anyone can check:
 
 ```bash
@@ -614,7 +633,7 @@ dependencies are never taken.
 
 ## Deployment notes
 
-**Target framework.** .NET 10.0. Version 1.3.1 dropped .NET 8.0; applications on .NET 8 can stay on 1.2.0.
+**Target framework.** .NET 10.0 and .NET 11.0.
 There is deliberately no `netstandard` target: the pixel abstraction uses static abstract interface members.
 The packages are AOT- and trimming-compatible.
 
@@ -654,7 +673,7 @@ pixel-accessing member throws `ObjectDisposedException`.
 
 ## Building from source
 
-Requires the .NET 10 SDK. Full-solution tests include the native codecs: on Windows run
+Requires the .NET 11 SDK, plus the .NET 10 runtime to run the `net10.0` tests. Full-solution tests include the native codecs: on Windows run
 `./scripts/build-littlecms.ps1`, `./scripts/build-libjxl.ps1` and `./scripts/build-libavif.ps1` after
 cloning; on Linux and macOS install the distribution's LittleCMS, libjxl and libavif packages (tests that
 need a missing library are reported as skipped). See [EasyImageSharp.Codecs](src/EasyImageSharp.Codecs/README.md)

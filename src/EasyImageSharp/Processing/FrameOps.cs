@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using EasyImageSharp.PixelFormats;
 
 namespace EasyImageSharp.Processing;
@@ -245,10 +246,7 @@ internal static class FrameOps
                         pixels[x] = TPixel.FromScaledVector4(HighPrecisionSampling.Store(accumulate[x], premultiply, compand));
                     continue;
                 }
-                for (int x = 0; x < width; x++)
-                {
-                    destRow[x] = StorePixel(accumulate[x], premultiply, compand);
-                }
+                StoreRow(accumulate, destRow, premultiply, compand);
 
                 PixelOps.FromRgba32<TPixel>(destRow, dest.GetRowSpan(y));
             }
@@ -313,10 +311,7 @@ internal static class FrameOps
                 int start = vertical.Start[y] - firstRow;
                 int length = vertical.Length[y];
                 ReadOnlySpan<float> weights = vertical.Weights.AsSpan(vertical.Offset[y], length);
-                for (int i = 0; i < length; i++)
-                {
-                    AccumulateScaled(filtered.AsSpan((start + i) * width, width), accumulate, weights[i], i == 0);
-                }
+                AccumulateRows(filtered.AsSpan(start * width, length * width), accumulate, weights);
 
                 Span<TPixel> destRow = dest.GetRowSpan(y);
                 for (int x = 0; x < width; x++)
@@ -352,23 +347,58 @@ internal static class FrameOps
         }
     }
 
-    /// <summary>Applies the horizontal kernel to one source row.</summary>
+    /// <summary>
+    /// Applies the horizontal kernel to one source row. Even and odd taps are summed separately and added at the end,
+    /// which lets a 256-bit register carry two taps at a time; the 128-bit path adds in the same order, so the result
+    /// does not depend on the machine.
+    /// </summary>
     internal static void HorizontalPass(ReadOnlySpan<Vector4> source, Span<Vector4> destination, ResizeKernelMap map)
     {
         ref Vector4 samples = ref MemoryMarshal.GetReference(source);
         ref float weights = ref MemoryMarshal.GetReference(map.Weights.AsSpan());
+        bool wide = Avx2.IsSupported && SimdConfig.Vector256Enabled;
         for (int x = 0; x < destination.Length; x++)
         {
             ref Vector4 window = ref Unsafe.Add(ref samples, (uint)map.Start[x]);
             ref float tap = ref Unsafe.Add(ref weights, (uint)map.Offset[x]);
             int length = map.Length[x];
-            Vector4 sum = Vector4.Zero;
-            for (int i = 0; i < length; i++)
+            int i = 0;
+            Vector4 even;
+            Vector4 odd;
+            if (wide)
             {
-                sum += Unsafe.Add(ref window, (uint)i) * Unsafe.Add(ref tap, (uint)i);
+                Vector256<float> sum = Vector256<float>.Zero;
+                ref float window1 = ref Unsafe.As<Vector4, float>(ref window);
+                for (; i <= length - 2; i += 2)
+                {
+                    // Two weights, each repeated over the four channels of its pixel.
+                    Vector256<float> pair = Avx2.PermuteVar8x32(
+                        Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<double>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref tap, (uint)i))))
+                            .AsSingle().ToVector256Unsafe(),
+                        Vector256.Create(0, 0, 0, 0, 1, 1, 1, 1));
+                    sum += Vector256.LoadUnsafe(ref window1, (nuint)(uint)(i * 4)) * pair;
+                }
+
+                even = sum.GetLower().AsVector4();
+                odd = sum.GetUpper().AsVector4();
+            }
+            else
+            {
+                even = Vector4.Zero;
+                odd = Vector4.Zero;
+                for (; i <= length - 2; i += 2)
+                {
+                    even += Unsafe.Add(ref window, (uint)i) * Unsafe.Add(ref tap, (uint)i);
+                    odd += Unsafe.Add(ref window, (uint)(i + 1)) * Unsafe.Add(ref tap, (uint)(i + 1));
+                }
             }
 
-            destination[x] = sum;
+            if (i < length)
+            {
+                even += Unsafe.Add(ref window, (uint)i) * Unsafe.Add(ref tap, (uint)i);
+            }
+
+            destination[x] = even + odd;
         }
     }
 
@@ -400,14 +430,69 @@ internal static class FrameOps
     private static void VerticalPass(
         Vector4[] filtered, int firstRow, int width, ResizeKernelMap map, int y, Span<Vector4> accumulator)
     {
-        int start = map.Start[y] - firstRow;
         int length = map.Length[y];
-        ReadOnlySpan<float> weights = map.Weights.AsSpan(map.Offset[y], length);
-        Span<float> accumulate = MemoryMarshal.Cast<Vector4, float>(accumulator);
-        for (int i = 0; i < length; i++)
+        AccumulateRows(
+            MemoryMarshal.Cast<Vector4, float>(filtered.AsSpan((map.Start[y] - firstRow) * width, length * width)),
+            MemoryMarshal.Cast<Vector4, float>(accumulator[..width]),
+            map.Weights.AsSpan(map.Offset[y], length));
+    }
+
+    /// <summary>
+    /// Sums consecutive rows of <paramref name="rows"/>, each scaled by its weight, into <paramref name="accumulator"/>.
+    /// Four rows are folded in per pass over the accumulator, in ascending order, so the result is bit-identical to calling
+    /// <see cref="AccumulateScaled"/> once per row but reads and writes the accumulator a quarter as often.
+    /// </summary>
+    internal static void AccumulateRows(ReadOnlySpan<float> rows, Span<float> accumulator, ReadOnlySpan<float> weights)
+    {
+        int count = accumulator.Length;
+        int row = 0;
+        if (SimdConfig.Vector256Enabled && count >= Vector256<float>.Count)
         {
-            ReadOnlySpan<float> row = MemoryMarshal.Cast<Vector4, float>(filtered.AsSpan((start + i) * width, width));
-            AccumulateScaled(row, accumulate, weights[i], i == 0);
+            for (; row <= weights.Length - 4; row += 4)
+            {
+                ReadOnlySpan<float> group = rows.Slice(row * count, 4 * count);
+                ref float r0 = ref MemoryMarshal.GetReference(group);
+                ref float acc = ref MemoryMarshal.GetReference(accumulator);
+                Vector256<float> w0 = Vector256.Create(weights[row]);
+                Vector256<float> w1 = Vector256.Create(weights[row + 1]);
+                Vector256<float> w2 = Vector256.Create(weights[row + 2]);
+                Vector256<float> w3 = Vector256.Create(weights[row + 3]);
+                nuint stride = (nuint)count;
+                int i = 0;
+                for (; i <= count - Vector256<float>.Count; i += Vector256<float>.Count)
+                {
+                    nuint at = (nuint)i;
+                    Vector256<float> sum = Vector256.LoadUnsafe(ref r0, at) * w0;
+                    if (row > 0)
+                    {
+                        sum += Vector256.LoadUnsafe(ref acc, at);
+                    }
+
+                    sum += Vector256.LoadUnsafe(ref r0, at + stride) * w1;
+                    sum += Vector256.LoadUnsafe(ref r0, at + (2 * stride)) * w2;
+                    sum += Vector256.LoadUnsafe(ref r0, at + (3 * stride)) * w3;
+                    sum.StoreUnsafe(ref acc, at);
+                }
+
+                for (; i < count; i++)
+                {
+                    float sum = group[i] * weights[row];
+                    if (row > 0)
+                    {
+                        sum += accumulator[i];
+                    }
+
+                    sum += group[i + count] * weights[row + 1];
+                    sum += group[i + (2 * count)] * weights[row + 2];
+                    sum += group[i + (3 * count)] * weights[row + 3];
+                    accumulator[i] = sum;
+                }
+            }
+        }
+
+        for (; row < weights.Length; row++)
+        {
+            AccumulateScaled(rows.Slice(row * count, count), accumulator, weights[row], row == 0);
         }
     }
 
@@ -459,11 +544,43 @@ internal static class FrameOps
         }
     }
 
+    /// <summary>Whether every pixel of the row has full alpha.</summary>
+    private static bool IsOpaque(ReadOnlySpan<Rgba32> row)
+    {
+        ReadOnlySpan<uint> pixels = MemoryMarshal.Cast<Rgba32, uint>(row);
+        uint alpha = Unsafe.BitCast<Rgba32, uint>(new Rgba32(0, 0, 0, byte.MaxValue));
+        ref uint first = ref MemoryMarshal.GetReference(pixels);
+        int x = 0;
+        if (SimdConfig.Vector128Enabled)
+        {
+            Vector128<uint> mask = Vector128.Create(alpha);
+            for (; x <= pixels.Length - 8; x += 8)
+            {
+                Vector128<uint> both = Vector128.LoadUnsafe(ref first, (nuint)x) & Vector128.LoadUnsafe(ref first, (nuint)(x + 4));
+                if ((both & mask) != mask)
+                {
+                    return false;
+                }
+            }
+        }
+
+        for (; x < pixels.Length; x++)
+        {
+            if ((pixels[x] & alpha) != alpha)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>Expands a row of pixels into filter-space vectors (0..255 range, optionally linear light and/or premultiplied).</summary>
     internal static void LoadRow(ReadOnlySpan<Rgba32> source, Span<Vector4> destination, bool premultiply, bool compand)
     {
-        if (!premultiply && !compand)
+        if (!compand && (!premultiply || IsOpaque(source)))
         {
+            // Weighting by an alpha of one changes nothing, so an opaque row needs no weighting.
             PixelOps.WidenToSingle(source, MemoryMarshal.Cast<Vector4, float>(destination));
             return;
         }
@@ -483,6 +600,48 @@ internal static class FrameOps
 
             destination[i] = v;
         }
+    }
+
+    /// <summary>Converts a row of filtered vectors back to pixels; every pixel equals what <see cref="StorePixel"/> returns.</summary>
+    internal static void StoreRow(ReadOnlySpan<Vector4> source, Span<Rgba32> destination, bool premultiply, bool compand)
+    {
+        int x = 0;
+        if (!compand && SimdConfig.Vector128Enabled)
+        {
+            ref float values = ref Unsafe.As<Vector4, float>(ref MemoryMarshal.GetReference(source));
+            ref byte pixels = ref Unsafe.As<Rgba32, byte>(ref MemoryMarshal.GetReference(destination[..source.Length]));
+            for (; x <= source.Length - 4; x += 4)
+            {
+                nuint at = (nuint)(x * 4);
+                Vector128<int> p0 = ToChannels(Vector128.LoadUnsafe(ref values, at), premultiply);
+                Vector128<int> p1 = ToChannels(Vector128.LoadUnsafe(ref values, at + 4), premultiply);
+                Vector128<int> p2 = ToChannels(Vector128.LoadUnsafe(ref values, at + 8), premultiply);
+                Vector128<int> p3 = ToChannels(Vector128.LoadUnsafe(ref values, at + 12), premultiply);
+                Vector128.Narrow(Vector128.Narrow(p0, p1).AsUInt16(), Vector128.Narrow(p2, p3).AsUInt16()).StoreUnsafe(ref pixels, at);
+            }
+        }
+
+        for (; x < source.Length; x++)
+        {
+            destination[x] = StorePixel(source[x], premultiply, compand);
+        }
+    }
+
+    /// <summary>The four channels of one pixel, 0 to 255, as <see cref="StorePixel"/> rounds and clamps them.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> ToChannels(Vector128<float> value, bool premultiplied)
+    {
+        Vector128<int> keep = Vector128<int>.AllBitsSet;
+        if (premultiplied)
+        {
+            Vector128<float> alpha = Vector128.Shuffle(value, Vector128.Create(3, 3, 3, 3));
+            keep = Vector128.GreaterThanOrEqual(alpha, Vector128.Create(0.5f)).AsInt32();
+            Vector128<float> colour = value * (Vector128.Create(255f) / alpha);
+            value = Vector128.ConditionalSelect(Vector128.Create(-1, -1, -1, 0).AsSingle(), colour, value);
+        }
+
+        Vector128<int> rounded = Vector128.ConvertToInt32(value + Vector128.Create(0.5f)) & keep;
+        return Vector128.Min(Vector128.Max(rounded, Vector128<int>.Zero), Vector128.Create(255));
     }
 
     /// <summary>Converts a filtered vector back to a pixel, undoing premultiplication and companding as requested.</summary>

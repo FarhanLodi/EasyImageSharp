@@ -330,7 +330,7 @@ public class JpegEncoderTuningTests
         // With optimised tables the second pass prices choices with the image's own codes, so it decides
         // differently from the single pass priced with the standard tables. Both decode cleanly.
         using Image<Rgb24> source = TestPhotographs.Create(240, 160, seed: 13);
-        byte[] singlePass = Encode(source, new JpegEncoder { TrellisQuantization = true, Quality = 80 });
+        byte[] singlePass = Encode(source, new JpegEncoder { TrellisQuantization = true, OptimizeHuffmanTables = false, Quality = 80 });
         byte[] twoPass = Encode(source, new JpegEncoder { TrellisQuantization = true, OptimizeHuffmanTables = true, Quality = 80 });
         byte[] plainOptimised = Encode(source, new JpegEncoder { OptimizeHuffmanTables = true, Quality = 80 });
         using Image<Rgba32> a = Image.Load<Rgba32>(singlePass);

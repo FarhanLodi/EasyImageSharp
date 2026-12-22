@@ -230,7 +230,7 @@ public class JpegEncoderTests
         byte[] progressive = Encode(source, new JpegEncoder { Progressive = true });
 
         Assert.True(new JpegEncoder { Progressive = true }.OptimizeHuffmanTables);
-        Assert.False(new JpegEncoder().OptimizeHuffmanTables);
+        Assert.True(new JpegEncoder().OptimizeHuffmanTables);
         this.output.WriteLine($"baseline {baseline.Length} bytes, progressive {progressive.Length} bytes");
         Assert.True(progressive.Length < baseline.Length, "Progressive output should be smaller than baseline output.");
     }

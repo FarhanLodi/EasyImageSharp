@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using EasyImageSharp.Metadata;
 using EasyImageSharp.PixelFormats;
 
@@ -14,11 +15,12 @@ namespace EasyImageSharp.Formats.Jpeg;
 /// <see cref="JpegProgressiveEncoder"/>.
 /// </summary>
 /// <remarks>
-/// Two buffering strategies are used. Interleaved baseline output with standard Huffman tables is streamed: the
-/// image is processed in horizontal strips of MCU rows whose coefficients are computed in parallel and then
-/// entropy coded, so memory stays bounded (a few MB) regardless of image size. Every other configuration
-/// (progressive, optimised tables, non-interleaved scans) needs all coefficients before the first scan can be
-/// written and therefore keeps one <c>short</c> per coefficient per component for the whole image, like libjpeg's
+/// Interleaved baseline output is processed in horizontal strips of MCU rows whose coefficients are computed in
+/// parallel, so coefficient memory stays bounded (a few MB) regardless of image size. With the standard Huffman tables
+/// each strip is entropy coded at once; with optimised tables its symbols are recorded compactly (see
+/// <see cref="JpegSymbolBuffer"/>) and written once the whole image has been counted. Every other configuration
+/// (progressive, non-interleaved scans, trellis quantisation with optimised tables) needs all coefficients before the
+/// first scan can be written and therefore keeps one <c>short</c> per coefficient for the whole image, like libjpeg's
 /// full-image coefficient buffer. Trellis quantisation with optimised tables runs the front end over that buffer
 /// twice, the second time with the trellis's rate model fitted to the first pass's coefficients.
 /// <para>
@@ -176,10 +178,14 @@ internal sealed class JpegEncoderCore
         ImageFrame<TPixel> frame = image.Frames.RootFrame;
         this.WriteFrameHeaders(stream, image.Metadata);
 
-        bool streaming = !this.progressive && !this.optimizeHuffman && this.IsSingleScan;
-        if (streaming)
+        bool sequentialScan = !this.progressive && this.IsSingleScan;
+        if (sequentialScan && !this.optimizeHuffman)
         {
             this.EncodeStreaming(frame, stream);
+        }
+        else if (sequentialScan && !this.trellis)
+        {
+            this.EncodeRecorded(frame, stream);
         }
         else
         {
@@ -424,6 +430,23 @@ internal sealed class JpegEncoderCore
         this.WriteHuffmanTables(stream, this.components);
         this.WriteScanHeader(stream, this.components, 0, 63, 0, 0);
 
+        int stripRows = this.AllocateStrip();
+
+        using var writer = new JpegBitWriter(stream);
+        var state = new ScanState(this.mcusX * this.mcusY, this.restartInterval);
+        for (int stripStart = 0; stripStart < this.mcusY; stripStart += stripRows)
+        {
+            int stripEnd = Math.Min(this.mcusY, stripStart + stripRows);
+            this.FillStrip(frame, stripStart, stripEnd);
+            this.EncodeSequentialMcuRows(writer, this.components, stripStart, stripEnd, state);
+        }
+
+        writer.Flush();
+    }
+
+    /// <summary>Allocates the coefficients of one strip for every component and returns its height in MCU rows.</summary>
+    private int AllocateStrip()
+    {
         long bytesPerMcuRow = 0;
         foreach (Component c in this.components)
         {
@@ -436,30 +459,182 @@ internal sealed class JpegEncoderCore
             c.Coefficients = new short[stripRows * c.V * c.BlocksPerLineTotal * 64];
         }
 
-        using var writer = new JpegBitWriter(stream);
-        var state = new ScanState(this.mcusX * this.mcusY, this.restartInterval);
-        int mcuHeight = 8 * this.maxV;
-        for (int stripStart = 0; stripStart < this.mcusY; stripStart += stripRows)
+        return stripRows;
+    }
+
+    /// <summary>Computes the coefficients of MCU rows [<paramref name="stripStart"/>, <paramref name="stripEnd"/>) in parallel.</summary>
+    private void FillStrip<TPixel>(ImageFrame<TPixel> frame, int stripStart, int stripEnd)
+        where TPixel : unmanaged, IPixel<TPixel>
+    {
+        foreach (Component c in this.components)
         {
-            int stripEnd = Math.Min(this.mcusY, stripStart + stripRows);
-            foreach (Component c in this.components)
-            {
-                c.BlockRowBase = stripStart * c.V;
-            }
-
-            ParallelRowIterator.IterateRows(
-                this.width * mcuHeight,
-                stripEnd - stripStart,
-                (start, end) => this.FillBlocks(frame, stripStart + start, stripStart + end));
-
-            this.EncodeSequentialMcuRows(writer, this.components, stripStart, stripEnd, state);
+            c.BlockRowBase = stripStart * c.V;
         }
 
-        writer.Flush();
+        ParallelRowIterator.IterateRows(
+            this.width * this.McuHeight,
+            stripEnd - stripStart,
+            (start, end) => this.FillBlocks(frame, stripStart + start, stripStart + end));
     }
 
     // =====================================================================================================
-    // Buffered (full-image) mode: progressive, optimised tables, non-interleaved
+    // Recorded (strip) mode: interleaved baseline with optimised tables
+    // =====================================================================================================
+
+    /// <summary>
+    /// Processes the image in the same strips as <see cref="EncodeStreaming"/>, but records each strip's Huffman
+    /// symbols and counts them instead of writing them; the scan is then written with tables fitted to the counts.
+    /// </summary>
+    private void EncodeRecorded<TPixel>(ImageFrame<TPixel> frame, Stream stream)
+        where TPixel : unmanaged, IPixel<TPixel>
+    {
+        int stripRows = this.AllocateStrip();
+        var dcFreq = new long[]?[2];
+        var acFreq = new long[]?[2];
+        foreach (Component c in this.components)
+        {
+            dcFreq[c.TableIndex] ??= new long[257];
+            acFreq[c.TableIndex] ??= new long[257];
+        }
+
+        // Recorded MCU rows, in order: each entry covers the rows from its key up to its End.
+        var recorded = new SortedDictionary<int, (JpegSymbolBuffer Symbols, int End)>();
+        try
+        {
+            // The DC prediction each component carries into the strip.
+            int[] carried = new int[this.components.Length];
+            for (int stripStart = 0; stripStart < this.mcusY; stripStart += stripRows)
+            {
+                int stripEnd = Math.Min(this.mcusY, stripStart + stripRows);
+                this.FillStrip(frame, stripStart, stripEnd);
+                if (this.restartInterval > 0)
+                {
+                    // Restart markers reset the prediction in the middle of rows, so the rows are recorded in order.
+                    this.RecordMcuRows(stripStart, stripStart, stripEnd, carried, recorded, dcFreq, acFreq);
+                }
+                else
+                {
+                    ParallelRowIterator.IterateRows(
+                        this.width * this.McuHeight,
+                        stripEnd - stripStart,
+                        (start, end) => this.RecordMcuRows(
+                            stripStart, stripStart + start, stripStart + end, carried, recorded, dcFreq, acFreq));
+                }
+
+                for (int i = 0; i < carried.Length; i++)
+                {
+                    carried[i] = LastDc(this.components[i], stripEnd);
+                }
+            }
+
+            this.UseOptimizedTables(dcFreq, acFreq);
+            this.WriteHuffmanTables(stream, this.components);
+            this.WriteScanHeader(stream, this.components, 0, 63, 0, 0);
+            using var writer = new JpegBitWriter(stream);
+            var state = new ScanState(this.mcusX * this.mcusY, this.restartInterval);
+            foreach ((int start, (JpegSymbolBuffer symbols, int end)) in recorded)
+            {
+                OperationExecution.Checkpoint();
+                symbols.Rewind();
+                for (long mcu = (long)(end - start) * this.mcusX; mcu > 0; mcu--)
+                {
+                    foreach (Component c in this.components)
+                    {
+                        for (int b = c.H * c.V; b > 0; b--)
+                        {
+                            symbols.ReplayBlock(writer, c.DcLookup, c.AcLookup);
+                        }
+                    }
+
+                    if (state.McuDone(this.components))
+                    {
+                        writer.WriteMarker(state.NextRestartMarker());
+                    }
+                }
+            }
+
+            writer.Flush();
+        }
+        finally
+        {
+            foreach ((JpegSymbolBuffer symbols, int _) in recorded.Values)
+            {
+                symbols.Dispose();
+            }
+        }
+    }
+
+    /// <summary>The DC coefficient of the last block coded before MCU row <paramref name="mcuRow"/>.</summary>
+    private static int LastDc(Component c, int mcuRow) => c.Coefficients[c.BlockOffset(c.BlocksPerLineTotal - 1, (mcuRow * c.V) - 1)];
+
+    /// <summary>
+    /// Records MCU rows [<paramref name="start"/>, <paramref name="end"/>) of the current strip. Rows depend on the ones
+    /// above only through the DC prediction, which is that of the last block above, so ranges can run concurrently.
+    /// </summary>
+    private void RecordMcuRows(
+        int stripStart, int start, int end, int[] carried, SortedDictionary<int, (JpegSymbolBuffer Symbols, int End)> recorded,
+        long[]?[] dcFreq, long[]?[] acFreq)
+    {
+        var symbols = new JpegSymbolBuffer();
+        lock (recorded)
+        {
+            recorded.Add(start, (symbols, end));
+        }
+
+        var dc = new[] { new long[257], new long[257] };
+        var ac = new[] { new long[257], new long[257] };
+        int[] predictors = new int[this.components.Length];
+        for (int i = 0; i < predictors.Length; i++)
+        {
+            predictors[i] = start == stripStart ? carried[i] : LastDc(this.components[i], start);
+        }
+
+        long mcu = (long)start * this.mcusX;
+        for (int my = start; my < end; my++)
+        {
+            for (int mx = 0; mx < this.mcusX; mx++, mcu++)
+            {
+                if (this.restartInterval > 0 && mcu % this.restartInterval == 0)
+                {
+                    Array.Clear(predictors);
+                }
+
+                for (int i = 0; i < predictors.Length; i++)
+                {
+                    Component c = this.components[i];
+                    for (int v = 0; v < c.V; v++)
+                    {
+                        int offset = c.BlockOffset(mx * c.H, (my * c.V) + v);
+                        for (int h = 0; h < c.H; h++, offset += 64)
+                        {
+                            symbols.AppendBlock(
+                                c.Coefficients.AsSpan(offset, 64), ref predictors[i], dc[c.TableIndex], ac[c.TableIndex]);
+                        }
+                    }
+                }
+            }
+        }
+
+        lock (recorded)
+        {
+            for (int table = 0; table < 2; table++)
+            {
+                Add(dcFreq[table], dc[table]);
+                Add(acFreq[table], ac[table]);
+            }
+        }
+
+        static void Add(long[]? total, long[] part)
+        {
+            for (int i = 0; total is not null && i < part.Length; i++)
+            {
+                total[i] += part[i];
+            }
+        }
+    }
+
+    // =====================================================================================================
+    // Buffered (full-image) mode: progressive, non-interleaved, trellis with optimised tables
     // =====================================================================================================
 
     private void EncodeBuffered<TPixel>(ImageFrame<TPixel> frame, Stream stream)
@@ -841,8 +1016,9 @@ internal sealed class JpegEncoderCore
             int inRow = oy * vf * sourceWidth;
             if (hf == 2 && vf == 1)
             {
+                int done = DownsamplePairs(source, inRow, inRow, dest, outRow, destWidth, firstBias: 0, shift: 1);
                 int bias = 0;
-                for (int ox = 0; ox < destWidth; ox++)
+                for (int ox = done; ox < destWidth; ox++)
                 {
                     int i = inRow + (ox << 1);
                     dest[outRow + ox] = (short)((source[i] + source[i + 1] + bias) >> 1);
@@ -851,8 +1027,9 @@ internal sealed class JpegEncoderCore
             }
             else if (hf == 2 && vf == 2)
             {
+                int done = DownsamplePairs(source, inRow, inRow + sourceWidth, dest, outRow, destWidth, firstBias: 1, shift: 2);
                 int bias = 1;
-                for (int ox = 0; ox < destWidth; ox++)
+                for (int ox = done; ox < destWidth; ox++)
                 {
                     int i = inRow + (ox << 1);
                     int j = i + sourceWidth;
@@ -881,6 +1058,50 @@ internal sealed class JpegEncoderCore
             }
         }
     }
+
+    /// <summary>
+    /// The vector part of the 2x1 and 2x2 cases: averages horizontal pairs of one row (<paramref name="shift"/> 1) or of
+    /// two rows added together (<paramref name="shift"/> 2). Returns the number of outputs written, always even, so the
+    /// scalar loop resumes with the bias it starts with.
+    /// </summary>
+    private static int DownsamplePairs(
+        short[] source, int firstRow, int secondRow, short[] dest, int outRow, int destWidth, int firstBias, int shift)
+    {
+        if (!SimdConfig.Vector128Enabled)
+        {
+            return 0;
+        }
+
+        ReadOnlySpan<short> top = source.AsSpan(firstRow, destWidth * 2);
+        ReadOnlySpan<short> bottom = source.AsSpan(secondRow, destWidth * 2);
+        ref short a = ref MemoryMarshal.GetReference(top);
+        ref short b = ref MemoryMarshal.GetReference(bottom);
+        ref short d = ref MemoryMarshal.GetReference(dest.AsSpan(outRow, destWidth));
+        Vector128<int> bias = Vector128.Create(firstBias, firstBias + 1, firstBias, firstBias + 1);
+        int ox = 0;
+        for (; ox <= destWidth - 8; ox += 8)
+        {
+            Vector128<short> left = Vector128.LoadUnsafe(ref a, (nuint)(ox * 2));
+            Vector128<short> right = Vector128.LoadUnsafe(ref a, (nuint)((ox * 2) + 8));
+            if (shift == 2)
+            {
+                left += Vector128.LoadUnsafe(ref b, (nuint)(ox * 2));
+                right += Vector128.LoadUnsafe(ref b, (nuint)((ox * 2) + 8));
+            }
+
+            Vector128.Narrow(
+                Vector128.ShiftRightArithmetic(AddPairs(left) + bias, shift),
+                Vector128.ShiftRightArithmetic(AddPairs(right) + bias, shift)).StoreUnsafe(ref d, (nuint)ox);
+        }
+
+        return ox;
+    }
+
+    /// <summary>Adds each even element to the odd one after it, widening to 32 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> AddPairs(Vector128<short> value)
+        => Vector128.ShiftRightArithmetic(Vector128.ShiftLeft(value.AsInt32(), 16), 16)
+            + Vector128.ShiftRightArithmetic(value.AsInt32(), 16);
 
     /// <summary>Forward-transforms and quantises every block of a component inside one MCU row.</summary>
     private void TransformBand(Component c, short[] band, int bandWidth, int mcuRow, float[] block)
@@ -975,7 +1196,7 @@ internal sealed class JpegEncoderCore
                         int offset = c.BlockOffset(bx, by);
                         for (int h = 0; h < c.H; h++, offset += 64)
                         {
-                            EncodeBlockSequential(writer, coefficients.AsSpan(offset, 64), ref c.Predictor, dc, ac);
+                            writer.EncodeSequentialBlock(coefficients.AsSpan(offset, 64), ref c.Predictor, dc, ac);
                         }
                     }
                 }
@@ -995,7 +1216,7 @@ internal sealed class JpegEncoderCore
         {
             for (int bx = 0; bx < c.BlocksPerLine; bx++)
             {
-                EncodeBlockSequential(writer, c.Coefficients.AsSpan(c.BlockOffset(bx, by), 64), ref c.Predictor, c.DcLookup, c.AcLookup);
+                writer.EncodeSequentialBlock(c.Coefficients.AsSpan(c.BlockOffset(bx, by), 64), ref c.Predictor, c.DcLookup, c.AcLookup);
                 if (state.McuDone(scanComponents))
                 {
                     writer.WriteMarker(state.NextRestartMarker());
@@ -1004,74 +1225,7 @@ internal sealed class JpegEncoderCore
         }
     }
 
-    /// <summary>Huffman-codes one block (zigzag order) per T.81 F.1.2: DC difference category + bits, then AC run/size pairs.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void EncodeBlockSequential(JpegBitWriter writer, ReadOnlySpan<short> block, ref int predictor, int[] dcLookup, int[] acLookup)
-    {
-        ref short b = ref MemoryMarshal.GetReference(block);
-
-        // DC: category (bit length of |diff|) followed by the diff bits (one's complement for negatives).
-        int dc = b;
-        int diff = dc - predictor;
-        predictor = dc;
-        int magnitude = diff;
-        int bits = diff;
-        if (diff < 0)
-        {
-            magnitude = -diff;
-            bits = diff - 1;
-        }
-
-        int nbits = 32 - BitOperations.LeadingZeroCount((uint)magnitude);
-        int entry = dcLookup[nbits];
-        writer.WriteCodeAndBits((uint)entry >> 8, entry & 0xFF, (uint)bits, nbits);
-
-        // AC: find the last nonzero coefficient so the run loop stops early and one EOB covers the tail.
-        int last = 63;
-        while (last > 0 && Unsafe.Add(ref b, last) == 0)
-        {
-            last--;
-        }
-
-        int run = 0;
-        for (int k = 1; k <= last; k++)
-        {
-            int value = Unsafe.Add(ref b, k);
-            if (value == 0)
-            {
-                run++;
-                continue;
-            }
-
-            while (run > 15)
-            {
-                int zrl = acLookup[0xF0];
-                writer.WriteBits((uint)zrl >> 8, zrl & 0xFF);
-                run -= 16;
-            }
-
-            magnitude = value;
-            bits = value;
-            if (value < 0)
-            {
-                magnitude = -value;
-                bits = value - 1;
-            }
-
-            nbits = 32 - BitOperations.LeadingZeroCount((uint)magnitude);
-            entry = acLookup[(run << 4) | nbits];
-            writer.WriteCodeAndBits((uint)entry >> 8, entry & 0xFF, (uint)bits, nbits);
-            run = 0;
-        }
-
-        if (last < 63)
-        {
-            int eob = acLookup[0x00];
-            writer.WriteBits((uint)eob >> 8, eob & 0xFF);
-        }
-    }
-
-    /// <summary>Counts the symbols <see cref="EncodeBlockSequential"/> would emit for the block.</summary>
+    /// <summary>Counts the symbols <see cref="JpegBitWriter.EncodeSequentialBlock"/> would emit for the block.</summary>
     internal static void GatherBlockSequential(ReadOnlySpan<short> block, ref int predictor, long[] dcFreq, long[] acFreq)
     {
         int dc = block[0];
@@ -1079,34 +1233,25 @@ internal sealed class JpegEncoderCore
         predictor = dc;
         dcFreq[32 - BitOperations.LeadingZeroCount((uint)Math.Abs(diff))]++;
 
-        int last = 63;
-        while (last > 0 && block[last] == 0)
+        ulong mask = JpegCoefficientMask.NonZero(ref MemoryMarshal.GetReference(block)) & ~1UL;
+        int previous = 0;
+        while (mask != 0)
         {
-            last--;
-        }
-
-        int run = 0;
-        for (int k = 1; k <= last; k++)
-        {
-            int value = block[k];
-            if (value == 0)
-            {
-                run++;
-                continue;
-            }
-
+            int k = BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            int run = k - previous - 1;
+            previous = k;
             while (run > 15)
             {
                 acFreq[0xF0]++;
                 run -= 16;
             }
 
-            int nbits = 32 - BitOperations.LeadingZeroCount((uint)Math.Abs(value));
+            int nbits = 32 - BitOperations.LeadingZeroCount((uint)Math.Abs((int)block[k]));
             acFreq[(run << 4) | nbits]++;
-            run = 0;
         }
 
-        if (last < 63)
+        if (previous < 63)
         {
             acFreq[0x00]++;
         }

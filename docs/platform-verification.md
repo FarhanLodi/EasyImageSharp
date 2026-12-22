@@ -9,7 +9,7 @@ reduced-IDCT JPEG and seekable TIFF regions. AI and native adapters have separat
 
 ## Native AOT
 
-Install a .NET 10 SDK, `clang` and `zlib1g-dev` on Linux, then run:
+Install the .NET 11 SDK and the .NET 10 runtime, `clang` and `zlib1g-dev` on Linux, then run:
 
 ```sh
 dotnet publish samples/AotSmoke -c Release -r linux-x64 -p:PublishAot=true -o artifacts/aot-x64

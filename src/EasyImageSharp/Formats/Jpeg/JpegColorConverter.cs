@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using EasyImageSharp.PixelFormats;
 
 namespace EasyImageSharp.Formats.Jpeg;
@@ -67,8 +68,9 @@ internal static class JpegColorConverter
         int rOff = layout.R;
         int gOff = layout.G;
         int bOff = layout.B;
-        int i = 0;
-        for (int x = 0; x < width; x++, i += stride)
+        int done = ConvertVector(src, layout, width, ref yRef, ref cbRef, ref crRef, lumaOnly: false);
+        int i = done * stride;
+        for (int x = done; x < width; x++, i += stride)
         {
             int r = Unsafe.Add(ref s, i + rOff);
             int g = Unsafe.Add(ref s, i + gOff);
@@ -106,14 +108,71 @@ internal static class JpegColorConverter
         int rOff = layout.R;
         int gOff = layout.G;
         int bOff = layout.B;
-        int i = 0;
-        for (int x = 0; x < width; x++, i += stride)
+        int done = ConvertVector(src, layout, width, ref yRef, ref yRef, ref yRef, lumaOnly: true);
+        int i = done * stride;
+        for (int x = done; x < width; x++, i += stride)
         {
             int r = Unsafe.Add(ref s, i + rOff);
             int g = Unsafe.Add(ref s, i + gOff);
             int b = Unsafe.Add(ref s, i + bOff);
             Unsafe.Add(ref yRef, x) =
                 (short)((Unsafe.Add(ref t, RY + r) + Unsafe.Add(ref t, GY + g) + Unsafe.Add(ref t, BY + b)) >> OutputShift);
+        }
+    }
+
+    /// <summary>
+    /// The matrix eight pixels at a time, in the same 32-bit fixed point as the tables, so every sample is identical to
+    /// the scalar loop's. Returns the number of pixels converted; the caller finishes the row.
+    /// </summary>
+    private static int ConvertVector(
+        ReadOnlySpan<byte> src, RgbLayout layout, int width, ref short y, ref short cb, ref short cr, bool lumaOnly)
+    {
+        if (!SimdConfig.Vector256Enabled)
+        {
+            return 0;
+        }
+
+        ref byte s = ref MemoryMarshal.GetReference(src);
+        int stride = layout.Stride;
+        int redShift = layout.R * 8;
+        int greenShift = layout.G * 8;
+        int blueShift = layout.B * 8;
+        Vector256<int> low = Vector256.Create(0xFF);
+        Vector256<int> yBias = Vector256.Create(RoundBias - LevelShift);
+        Vector256<int> chromaBias = Vector256.Create(RoundBias);
+
+        // Spreads four packed 24-bit pixels over four 32-bit lanes.
+        Vector128<byte> spread = Vector128.Create((byte)0, 1, 2, 0xFF, 3, 4, 5, 0xFF, 6, 7, 8, 0xFF, 9, 10, 11, 0xFF);
+
+        // The second 24-bit load reads 16 bytes from the fifth pixel, four more than the group owns.
+        int readable = stride == 4 ? width : Math.Min(width, (src.Length - 4) / 3);
+        int x = 0;
+        for (; x <= readable - 8; x += 8)
+        {
+            nuint offset = (nuint)(x * stride);
+            Vector256<int> pixels = stride == 4
+                ? Vector256.LoadUnsafe(ref s, offset).AsInt32()
+                : Vector256.Create(
+                    Vector128.Shuffle(Vector128.LoadUnsafe(ref s, offset), spread),
+                    Vector128.Shuffle(Vector128.LoadUnsafe(ref s, offset + 12), spread)).AsInt32();
+            Vector256<int> r = Vector256.ShiftRightLogical(pixels, redShift) & low;
+            Vector256<int> g = Vector256.ShiftRightLogical(pixels, greenShift) & low;
+            Vector256<int> b = Vector256.ShiftRightLogical(pixels, blueShift) & low;
+
+            Store((r * Fix(0.29900)) + (g * Fix(0.58700)) + (b * Fix(0.11400)) + yBias, ref y, x);
+            if (!lumaOnly)
+            {
+                Store(Vector256.ShiftLeft(b, ScaleBits - 1) - (r * Fix(0.16874)) - (g * Fix(0.33126)) + chromaBias, ref cb, x);
+                Store(Vector256.ShiftLeft(r, ScaleBits - 1) - (g * Fix(0.41869)) - (b * Fix(0.08131)) + chromaBias, ref cr, x);
+            }
+        }
+
+        return x;
+
+        static void Store(Vector256<int> sum, ref short destination, int index)
+        {
+            Vector256<int> sample = Vector256.ShiftRightArithmetic(sum, OutputShift);
+            Vector128.Narrow(sample.GetLower(), sample.GetUpper()).StoreUnsafe(ref destination, (nuint)index);
         }
     }
 

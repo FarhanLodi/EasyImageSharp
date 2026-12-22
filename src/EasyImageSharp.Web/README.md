@@ -292,7 +292,7 @@ Opt-in format providers (for example from an add-on package) are added to every 
 
 ## Requirements
 
-Targets **net10.0**, with a framework reference to `Microsoft.AspNetCore.App`, which also supplies the `Microsoft.Extensions.*` packages the dependency-injection integration uses.
+Targets **net10.0** and **net11.0**, with a framework reference to `Microsoft.AspNetCore.App`, which also supplies the `Microsoft.Extensions.*` packages the dependency-injection integration uses.
 
 ## License
 

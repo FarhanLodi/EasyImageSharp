@@ -33,7 +33,7 @@ Fixes #
 ### Public API
 
 - [ ] This change adds, removes or alters no public API
-- [ ] Additions are listed in `src/<project>/PublicAPI/net10.0/PublicAPI.Unshipped.txt` and carry XML
+- [ ] Additions are listed in `src/<project>/PublicAPI/<tfm>/PublicAPI.Unshipped.txt` and carry XML
       documentation
 - [ ] Removals are recorded as `*REMOVED*` entries (**breaking** — describe the migration below)
 

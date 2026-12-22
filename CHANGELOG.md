@@ -5,11 +5,42 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.1] - Unreleased
+## [1.4.0] - 2026-12-22
+
+### Added
+
+- **.NET 11.** Every package ships a `net11.0` build next to the `net10.0` one, with the same public API.
+- **Old-style JPEG in TIFF (compression 6).** Pages whose strips or tiles are whole JPEG streams, share the headers of
+  a `JPEGInterchangeFormat` stream, or have only bare tables in the directory. `ReferenceBlackWhite` is honoured, so
+  video-range scans get their full contrast. Planar pages, and pages with several tiles that are not JPEG
+  streams of their own, remain unsupported.
+- `benchmarks/EasyImageSharp.Comparison` compares speed, file size and accuracy with ImageSharp, SkiaSharp and
+  Magick.NET. Results: `benchmarks/results/comparison.md`.
+
+### Changed
+
+- **Smaller JPEG files by default.** `JpegEncoder.OptimizeHuffmanTables` is now true for baseline output too; it was
+  already for progressive. The pixels are identical and the file is smaller: 314 KB instead of 391 KB for the
+  6-megapixel benchmark photograph at quality 80. Set it to false to get the previous bytes, or to stream
+  trellis-quantised output, which is buffered otherwise.
+- **Faster**, with the same output as before unless noted (measured on a 6-core Ryzen 5 4600H, 3032×2008 photograph):
+  - JPEG encoding about twice as fast, on one thread and on twelve.
+  - Lossy WebP encoding uses several threads: 549 ms to 115 ms. On one thread, 573 ms to 449 ms.
+  - Lossless WebP decoding 162 ms to 119 ms, with 23 MB less memory.
+  - Resizing to half size 88 ms to 28 ms on one thread, 14 ms to 9 ms on twelve.
+  - PNG images filtered with Paeth decode 2.7 times as fast (259 ms to 97 ms). Other filters gain little.
+- Resizing adds up its samples in another order. A few pixels can differ from 1.3.1 by one level; the error against
+  a double-precision reference went down.
+- `EasyImageSharp.AI` depends on ONNX Runtime 1.32.0 (was 1.29.0).
+- `EasyImageSharp.SkiaSharp` depends on SkiaSharp and SkiaSharp.HarfBuzz 4.159.0 (was 4.153.1). Linux
+  applications that reference the native asset packages directly must raise them to match.
+- Package validation compares every package with the published 1.3.1 release.
+
+## [1.3.1] - 2026-11-15
 
 New codecs, managed drawing and text, row-streaming transcode, new processing operations and more AI
-operations, with the packages consolidated and **.NET 10 as the only target framework**. Version 1.3.0 was
-never published; 1.3.1 is the first release after 1.2.0.
+operations, with the packages consolidated and **.NET 10 as the only target framework**. Version 1.3.0 of
+the core and AI packages was published the same day and is superseded by 1.3.1.
 
 No public API was removed, and package validation against the published 1.2.0 packages passes; the only
 recorded exception is the dropped `net8.0` target (`CompatibilitySuppressions.xml` in each published
@@ -385,7 +416,8 @@ the reference decoder, and QOI output is byte-identical to the reference encoder
 corrupt-input cases and a seeded byte-mutation fuzz pass run on every build. Every code sample in the
 documentation is compiled by the test suite so it cannot drift from the API.
 
-[Unreleased]: https://github.com/FarhanLodi/EasyImageSharp/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/FarhanLodi/EasyImageSharp/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/FarhanLodi/EasyImageSharp/compare/v1.3.1...v1.4.0
 [1.1.0]: https://github.com/FarhanLodi/EasyImageSharp/releases/tag/v1.1.0
 [1.0.1]: https://github.com/FarhanLodi/EasyImageSharp/releases/tag/v1.0.1
 [1.0.0]: https://github.com/FarhanLodi/EasyImageSharp/releases/tag/v1.0.0

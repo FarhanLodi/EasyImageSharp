@@ -96,8 +96,8 @@ public class JpegScanlineSinkTests
     public void TuningOptions_MatchTheImageEncoder()
     {
         using Image<Rgb24> source = TestPhotographs.Create(140, 96, seed: 25);
-        AssertSinkMatchesEncoder(source, new JpegEncoder { TrellisQuantization = true, ColorType = JpegEncodingColor.YCbCrRatio420 });
-        AssertSinkMatchesEncoder(source, new JpegEncoder { TrellisQuantization = true, Interleaved = false, RestartInterval = 2 });
+        AssertSinkMatchesEncoder(source, new JpegEncoder { TrellisQuantization = true, OptimizeHuffmanTables = false, ColorType = JpegEncodingColor.YCbCrRatio420 });
+        AssertSinkMatchesEncoder(source, new JpegEncoder { TrellisQuantization = true, OptimizeHuffmanTables = false, Interleaved = false, RestartInterval = 2 });
         AssertSinkMatchesEncoder(
             source,
             new JpegEncoder { Quality = 70, ChromaQuality = 40, QuantizationPreset = JpegQuantizationPreset.Robidoux });
