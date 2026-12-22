@@ -121,8 +121,8 @@ model fingerprints and annotation limitations are part of the result; a single a
 The [export tool](../tools/OcrCorpusExport/README.md) supports reproducible source/release comparisons.
 
 [Platform verification](platform-verification.md) covers Windows tests/trimming, Linux x64 Native AOT,
-ARM64 Native AOT under QEMU, and Linux/Windows native color and process-limit checks. Physical ARM64 and
-macOS runner execution remain separate CI evidence. No production workload or arbitrary-image accuracy
+ARM64 Native AOT under QEMU, and Linux/Windows native color and process-limit checks. Physical ARM64
+execution remains separate CI evidence. macOS last ran in CI on 2026-12-02, before 1.4.0. No production workload or arbitrary-image accuracy
 guarantee follows from these checks.
 
 Reduced JPEG and seekable TIFF region access are separate implemented APIs, with independent fixtures

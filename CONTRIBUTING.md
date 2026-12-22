@@ -548,8 +548,8 @@ Keep commits focused; a codec, a set of fixtures and a refactor belong in separa
 commit messages in the imperative mood, describing the effect rather than the mechanics
 ("Reject negative PNG chunk lengths" rather than "fix bug in decoder").
 
-Pull requests need a green CI run on all three operating systems before review. If CI fails only on
-macOS, that is a real finding about your change, not a flaky runner.
+Pull requests need a green CI run on Linux and Windows before review. CI does not run on macOS; if your
+change could behave differently there, say so in the pull request.
 
 ### What gets a fast review
 

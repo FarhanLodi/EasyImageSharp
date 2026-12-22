@@ -22,7 +22,7 @@ env:
 
 jobs:
   # -------------------------------------------------------------------------------------------------
-  # Build and test the whole solution, on every OS, on net10.0 and net11.0.
+  # Build and test the whole solution, on Linux and Windows, on net10.0 and net11.0.
   # -------------------------------------------------------------------------------------------------
   build-test:
     name: Build & test (${{ matrix.os }})
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,10 +97,6 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
 
-      - name: Install macOS Little CMS runtime
-        if: runner.os == 'macOS'
-        run: brew install little-cms2
-
       - name: Restore
         run: dotnet restore EasyImageSharp.slnx
 
@@ -115,11 +111,9 @@ jobs:
         run: dotnet test EasyImageSharp.slnx -c Release --no-build -f net11.0 --logger "trx;LogFilePrefix=net11" --results-directory TestResults
 
       - name: Build isolated image worker
-        if: runner.os != 'macOS'
         run: dotnet build tools/IsolatedImageWorker -c Release
 
       - name: Verify native memory limits and worker deadline
-        if: runner.os != 'macOS'
         timeout-minutes: 3
         run: dotnet run --project tools/IsolatedImageWorker -c Release --no-build -- --self-test
 

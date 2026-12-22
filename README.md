@@ -670,7 +670,7 @@ pixel-accessing member throws `ObjectDisposedException`.
   AVIF and JPEG XL tests running against the real native libraries; only tests that need an absent AI
   model file are reported as skipped. Linux core/native
   checks and native deployment smoke are recorded in [platform verification](docs/platform-verification.md).
-  CI is configured for Windows, Ubuntu and macOS; local execution and remote CI evidence are distinguished.
+  CI is configured for Windows and Ubuntu, not macOS; local execution and remote CI evidence are distinguished.
 
 ## Building from source
 
