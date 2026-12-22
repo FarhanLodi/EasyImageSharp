@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <PackageId>EasyImageSharp.Codecs</PackageId>
-    <Version>1.3.1</Version>
+    <Version>1.4.0</Version>
     <Authors>Farhan Lodi</Authors>
     <Description>Optional native codecs and colour management for EasyImageSharp in one package: AVIF (libavif 1.x with libaom: 8/10/12-bit stills and sequences), JPEG XL (libjxl: 8/16-bit and float, animation, lossless and lossy) and LittleCMS ICC v2/v4 transforms (RGB, CMYK, Gray, Lab, XYZ, LUT profiles, rendering intents, black-point compensation). Resource limits are enforced before pixel allocation. Windows x64 runtimes are bundled; Linux and macOS use the system libraries.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -12,7 +12,7 @@
     <RepositoryUrl>https://github.com/FarhanLodi/EasyImageSharp</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>image;imaging;avif;av1;jpegxl;jxl;icc;littlecms;cmyk;color-management;decode;encode;hdr;animation</PackageTags>
-    <PackageReleaseNotes>1.3.1: first release, combining AVIF and JPEG XL support with the LittleCMS transforms previously shipped as EasyImageSharp.LittleCms (same namespaces and API). See CHANGELOG.md.</PackageReleaseNotes>
+    <PackageReleaseNotes>1.4.0: adds a net11.0 build next to net10.0 and updates dependencies. See CHANGELOG.md.</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <IncludeSymbols>true</IncludeSymbols>
@@ -26,12 +26,12 @@
     <NativeLcmsPath>$(MSBuildThisFileDirectory)../../.artifacts/native/lcms2/win-x64/lcms2.dll</NativeLcmsPath>
   </PropertyGroup>
   <!--
-    Package validation runs on every `dotnet pack`. There is no published release to compare against yet;
-    set PackageValidationBaselineVersion to 1.3.1 once it is on nuget.org so later releases are checked
-    for binary compatibility with it.
+    Package validation runs on every `dotnet pack`. The package is compared with
+    the published 1.3.1 release, so a breaking change fails the pack.
   -->
   <PropertyGroup Label="Package validation">
     <EnablePackageValidation>true</EnablePackageValidation>
+    <PackageValidationBaselineVersion>1.3.1</PackageValidationBaselineVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../EasyImageSharp/EasyImageSharp.csproj" />

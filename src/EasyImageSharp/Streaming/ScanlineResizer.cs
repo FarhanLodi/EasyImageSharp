@@ -492,10 +492,7 @@ internal sealed class ScanlineResizer<TPixel> : IScanlineSink<TPixel>
             else
             {
                 Span<Rgba32> rgba = this.outputRgba.AsSpan(0, this.width);
-                for (int x = 0; x < rgba.Length; x++)
-                {
-                    rgba[x] = FrameOps.StorePixel(vectors[x], this.premultiply, this.compand);
-                }
+                FrameOps.StoreRow(vectors[..rgba.Length], rgba, this.premultiply, this.compand);
 
                 PixelOps.FromRgba32<TPixel>(rgba, pixels);
             }

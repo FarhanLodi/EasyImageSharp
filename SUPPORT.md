@@ -53,7 +53,9 @@ fixes go into the newest line only; upgrading within a major version is meant to
 
 | Release line | Status | Fixes | Security fixes until |
 |---|---|---|---|
-| 1.2.x | Current | Bugs and security | Six months after 1.3.0 ships |
+| 1.4.x | Current | Bugs and security | Six months after 1.5.0 ships |
+| 1.3.x | Security only | Security | 2027-06-22 (six months after 1.4.0, released 2026-12-22) |
+| 1.2.x | Security only | Security | 2027-05-15 (six months after 1.3.1, released 2026-11-15) |
 | 1.1.x | Security only | Security | 2027-04-14 (six months after 1.2.0, released 2026-10-14) |
 | 1.0.x | Security only | Security | 2027-03-03 (six months after 1.1.0, released 2026-09-03) |
 | 0.x previews | Unsupported | None | Ended |
@@ -68,18 +70,13 @@ lines whose window has ended.
 
 ## .NET versions
 
-The packages target the long-term-support (LTS) releases of .NET that Microsoft supports, currently
-`net8.0` and `net10.0`. Standard-term releases are not targeted separately: an application on one uses
-the nearest lower target, so a .NET 9 application gets the `net8.0` assets.
+The packages target `net10.0` and `net11.0`. Microsoft supports both until 2028-11-14.
 
-- **New LTS releases** are added as a target in the first minor release after their general availability.
-- **.NET 8 reaches the end of Microsoft support on 2026-11-10.** The `net8.0` target stays in every 1.x
-  release so that no minor release removes a platform from existing users. After that date, problems that
-  reproduce only on .NET 8 are fixed on a best-effort basis, and CI keeps testing `net8.0` for as long as
-  GitHub's hosted runners can install it. The target is removed in 2.0.
-- **.NET 10 is supported by Microsoft until 2028-11-14.**
-- A target framework is never removed in a patch release, and its removal is announced in
-  [CHANGELOG.md](CHANGELOG.md) at least one release in advance.
+- `net11.0` is added in 1.4.0; 1.3.1 targets `net10.0` only.
+- New .NET releases are added as a target in a minor release after their general availability.
+- A target framework is dropped once Microsoft's support for it has ended. `net8.0`, whose support ended on
+  2026-11-10, was dropped in 1.3.1; 1.2.x is the last release line that includes it.
+- The removal of a target framework is announced in [CHANGELOG.md](CHANGELOG.md).
 
 The support dates come from Microsoft's
 [.NET release policy](https://dotnet.microsoft.com/platform/support/policy/dotnet-core).

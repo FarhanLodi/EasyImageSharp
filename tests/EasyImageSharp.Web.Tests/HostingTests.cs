@@ -76,7 +76,7 @@ public class HostingTests : IClassFixture<TestImages>
         Assert.Equal(3, options.MaxConcurrentProcessing);
         Assert.Equal(7, options.MaxQueueLength);
 
-        provider.GetRequiredService<IStartupValidator>().Validate();
+        provider.ValidateOnStartup();
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public class HostingTests : IClassFixture<TestImages>
     {
         using ServiceProvider provider = new ServiceCollection().AddEasyImageSharpWeb().Services.BuildServiceProvider();
 
-        provider.GetRequiredService<IStartupValidator>().Validate();
+        provider.ValidateOnStartup();
         Assert.NotNull(provider.GetRequiredService<IImageOptionsFactory>());
         EasyImageSharpWebOptions options = provider.GetRequiredService<IOptions<EasyImageSharpWebOptions>>().Value;
         Assert.Equal("/", options.RequestPathPrefix);
@@ -133,7 +133,7 @@ public class HostingTests : IClassFixture<TestImages>
     {
         using ServiceProvider provider = new ServiceCollection().AddEasyImageSharpWeb(configure).Services.BuildServiceProvider();
 
-        OptionsValidationException ex = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+        OptionsValidationException ex = Assert.Throws<OptionsValidationException>(() => provider.ValidateOnStartup());
 
         Assert.Contains(ex.Failures, failure => failure.Contains(property, StringComparison.Ordinal));
     }
@@ -147,7 +147,7 @@ public class HostingTests : IClassFixture<TestImages>
             .Services
             .BuildServiceProvider();
 
-        OptionsValidationException ex = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+        OptionsValidationException ex = Assert.Throws<OptionsValidationException>(() => provider.ValidateOnStartup());
 
         Assert.DoesNotContain(ex.Failures, failure => failure.Contains(shortKey, StringComparison.Ordinal));
     }

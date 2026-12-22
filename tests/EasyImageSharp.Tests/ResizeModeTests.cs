@@ -11,7 +11,7 @@ public class ResizeModeTests
 
     [Theory]
     [InlineData("rgb24_bicubic_down", 0x18CFD04B89A2979FUL)]
-    [InlineData("rgb24_bicubic_up", 0xE8FAD279BCEF7DABUL)]
+    [InlineData("rgb24_bicubic_up", 0xC48141A6E3F6C3D6UL)]
     [InlineData("rgb24_lanczos3_down", 0xA9B741072DD4F7FDUL)]
     [InlineData("rgb24_triangle_down", 0x76789AE33E84A7FFUL)]
     [InlineData("rgb24_nearest_down", 0x379F7E449303B72DUL)]
@@ -20,6 +20,7 @@ public class ResizeModeTests
     public void OpaqueResize_ChecksumCapturedBeforeGeometryWork_IsUnchanged(string scenario, ulong expected)
     {
         // Captured from the pre-transform build (commit 2f42424) on TestImages.Gradient(97, 61).
+        // rgb24_bicubic_up was captured again for 1.4.0, which sums the kernel in another order: ties can round the other way.
         ResizeOptions options = scenario switch
         {
             "rgb24_bicubic_down" => new ResizeOptions { Mode = ResizeMode.Stretch, Sampler = KnownResamplers.Bicubic, Size = new Size(64, 40) },

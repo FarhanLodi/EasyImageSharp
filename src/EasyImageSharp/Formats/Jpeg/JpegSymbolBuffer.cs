@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace EasyImageSharp.Formats.Jpeg;
 
@@ -74,22 +75,14 @@ internal sealed class JpegSymbolBuffer : IDisposable
             dcFrequencies[nbits]++;
         }
 
-        int last = 63;
-        while (last > 0 && block[last] == 0)
+        ulong mask = JpegCoefficientMask.NonZero(ref MemoryMarshal.GetReference(block)) & ~1UL;
+        int previous = 0;
+        while (mask != 0)
         {
-            last--;
-        }
-
-        int run = 0;
-        for (int k = 1; k <= last; k++)
-        {
-            int value = block[k];
-            if (value == 0)
-            {
-                run++;
-                continue;
-            }
-
+            int k = BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            int run = k - previous - 1;
+            previous = k;
             while (run > 15)
             {
                 buffer[pos++] = 0xF0;
@@ -101,6 +94,7 @@ internal sealed class JpegSymbolBuffer : IDisposable
                 run -= 16;
             }
 
+            int value = block[k];
             nbits = SizeCategory(value);
             int symbol = (run << 4) | nbits;
             buffer[pos++] = (byte)symbol;
@@ -109,11 +103,9 @@ internal sealed class JpegSymbolBuffer : IDisposable
             {
                 acFrequencies[symbol]++;
             }
-
-            run = 0;
         }
 
-        if (last < 63)
+        if (previous < 63)
         {
             buffer[pos++] = 0x00;
             if (acFrequencies is not null)

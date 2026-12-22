@@ -18,9 +18,10 @@ namespace EasyImageSharp.Formats.Jpeg;
 /// segment.
 /// </para>
 /// <para>
-/// Baseline interleaved output with the standard tables is streamed strip by strip, so memory use stays constant
-/// in the image size; progressive, optimised-table and non-interleaved output buffer the quantised coefficients
-/// of the whole image (two bytes per coefficient per component) before the first scan is written. The forward
+/// Baseline interleaved output is processed strip by strip. With <see cref="OptimizeHuffmanTables"/> (the default) a
+/// compact record of the coded symbols, a few times the size of the finished file, is kept until the tables are known;
+/// without it memory use is constant. Progressive and non-interleaved output, and trellis quantisation with optimised
+/// tables, buffer the quantised coefficients of the whole image (two bytes per coefficient per component). The forward
 /// DCT runs on 256-bit or 128-bit vectors where the hardware has them, with results bit-identical to the scalar
 /// code, so the output never depends on the machine.
 /// </para>
@@ -164,13 +165,13 @@ public sealed class JpegEncoder : IImageEncoder
 
     /// <summary>
     /// Whether to derive Huffman tables from the image's own symbol statistics (smaller files, one extra pass over
-    /// the coefficients) instead of writing the standard Annex K tables. Defaults to true for progressive output
-    /// and false otherwise. With the standard tables, progressive scans cannot use end-of-band runs longer than one
+    /// the coefficients) instead of writing the standard Annex K tables. Defaults to true. The pixels are the same
+    /// either way; set it to false for the lowest memory use, or to stream trellis-quantised output. With the standard tables, progressive scans cannot use end-of-band runs longer than one
     /// block, so progressive files are noticeably larger without optimisation.
     /// </summary>
     public bool OptimizeHuffmanTables
     {
-        get => this.optimizeHuffmanTables ?? this.Progressive;
+        get => this.optimizeHuffmanTables ?? true;
         init => this.optimizeHuffmanTables = value;
     }
 

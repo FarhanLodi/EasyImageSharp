@@ -1,7 +1,6 @@
 # Advanced imaging and OCR recipes
 
-The matrix below covers the 1.2.0 release (published) and the 1.3.1 additions (unreleased; marked **1.3**).
-Package files built locally are not a published NuGet release. See the [changelog](../CHANGELOG.md) for the
+The matrix below covers the 1.2.0 release and the 1.3.1 additions (marked **1.3**), both published. See the [changelog](../CHANGELOG.md) for the
 full 1.3.1 list.
 
 ## Capability matrix

@@ -13,7 +13,7 @@ namespace EasyImageSharp.Formats.Tiff;
 /// <summary>
 /// Decodes TIFF images: multi-page (each page becomes a frame), both byte orders, chunky and planar
 /// (PlanarConfiguration 2) sample layouts, strips and tiles, and None/LZW/Deflate/PackBits, CCITT Modified
-/// Huffman, Group 3 and Group 4, and JPEG compression.
+/// Huffman, Group 3 and Group 4, and JPEG compression, both current and old-style (compression 6).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,7 +31,7 @@ namespace EasyImageSharp.Formats.Tiff;
 /// pages, where the JPEG decoder resolves it.
 /// </para>
 /// <para>
-/// Old-style JPEG (compression 6), JBIG, the CCITT uncompressed-mode extension, the floating-point predictor
+/// JBIG, the CCITT uncompressed-mode extension, the floating-point predictor
 /// and planar pages with sub-byte samples are reported as <see cref="NotSupportedException"/>.
 /// </para>
 /// <para>
@@ -70,12 +70,20 @@ public sealed partial class TiffDecoder : IImageDecoder
     private const int TagT6Options = 293;
     private const int TagYCbCrSubSampling = 530;
     private const int TagJpegTables = 347;
+    private const int TagJpegInterchangeFormat = 513;
+    private const int TagJpegInterchangeFormatLength = 514;
+    private const int TagJpegRestartInterval = 515;
+    private const int TagJpegQTables = 519;
+    private const int TagJpegDcTables = 520;
+    private const int TagJpegAcTables = 521;
+    private const int TagReferenceBlackWhite = 532;
 
     private const int CompressionNone = 1;
     private const int CompressionCcittRle = 2;
     private const int CompressionCcittGroup3 = 3;
     private const int CompressionCcittGroup4 = 4;
     private const int CompressionLzw = 5;
+    private const int CompressionOldJpeg = 6;
     private const int CompressionJpeg = 7;
     private const int CompressionDeflate = 8;
     private const int CompressionDeflateLegacy = 32946;
@@ -123,6 +131,8 @@ public sealed partial class TiffDecoder : IImageDecoder
         TagStripOffsets, TagSamplesPerPixel, TagRowsPerStrip, TagStripByteCounts, TagPlanarConfiguration,
         TagPredictor, TagColorMap, TagTileWidth, TagTileLength, TagTileOffsets, TagTileByteCounts,
         TagExtraSamples, TagSampleFormat, TagT4Options, TagT6Options, TagYCbCrSubSampling, TagJpegTables,
+        TagJpegInterchangeFormat, TagJpegInterchangeFormatLength, TagJpegRestartInterval, TagJpegQTables, TagJpegDcTables,
+        TagJpegAcTables, TagReferenceBlackWhite,
     };
 
     public Image<TPixel> Decode<TPixel>(ReadOnlySpan<byte> data, DecoderOptions options)
@@ -475,9 +485,9 @@ public sealed partial class TiffDecoder : IImageDecoder
         int height = (int)heightTag;
         options.EnsureFrameWithinLimits(width, height, "TIFF");
 
-        long[] bpsValues = tags.TryGetValue(TagBitsPerSample, out long[]? bps) ? bps : new long[] { 1 };
-        long spp = GetSingle(tags, TagSamplesPerPixel, bpsValues.Length);
         int compression = (int)GetSingle(tags, TagCompression, CompressionNone);
+        long[] bpsValues = tags.TryGetValue(TagBitsPerSample, out long[]? bps) ? bps : new long[] { compression == CompressionOldJpeg ? 8 : 1 };
+        long spp = GetSingle(tags, TagSamplesPerPixel, bpsValues.Length);
         int photometric = (int)GetSingle(tags, TagPhotometric, 1);
         int predictor = (int)GetSingle(tags, TagPredictor, 1);
         int planarConfig = (int)GetSingle(tags, TagPlanarConfiguration, 1);
@@ -492,7 +502,12 @@ public sealed partial class TiffDecoder : IImageDecoder
             faxOptions, subsampled);
         int bits = layout.BitsPerSample;
         int samples = layout.SamplesPerPixel;
-        if (compression == CompressionJpeg)
+        if (compression == CompressionOldJpeg)
+        {
+            // Resolved to plain grey or RGB, like compression 7 below. The data is YCbCr even where the page says RGB.
+            photometric = samples == 1 ? 1 : 2;
+        }
+        else if (compression == CompressionJpeg)
         {
             // The JPEG decoder resolves the colour transform itself - YCbCr with any subsampling, and Adobe's
             // inverted CMYK - so a JPEG-coded page is read back as plain grey or RGB and its photometric
@@ -513,7 +528,9 @@ public sealed partial class TiffDecoder : IImageDecoder
 
         int rowBytes = (int)rowBytesLong;
         bool tiled = tags.ContainsKey(TagTileOffsets);
-        byte[] raw = layout.Planar
+        byte[] raw = compression == CompressionOldJpeg
+            ? TiffOldJpeg.DecodePage(data, ReadOldJpegPage(tags, width, height, samples, tiled, options), options)
+            : layout.Planar
             ? ReadPlanes(data, tags, width, height, rowBytes, layout, bigEndian, options, tiled)
             : tiled
                 ? ReadTiles(data, tags, width, height, rowBytes, layout, bigEndian, options)
@@ -622,7 +639,7 @@ public sealed partial class TiffDecoder : IImageDecoder
             }
         }
 
-        if (compression == CompressionJpeg)
+        if (compression is CompressionJpeg or CompressionOldJpeg)
         {
             return ValidateJpeg(bits, spp, photometric, planarConfig);
         }
@@ -665,8 +682,6 @@ public sealed partial class TiffDecoder : IImageDecoder
             case CompressionCcittRle or CompressionCcittGroup3 or CompressionCcittGroup4:
                 ccitt = ValidateCcitt(compression, bits, spp, fillOrder, faxOptions);
                 break;
-            case 6:
-                throw new NotSupportedException("Old-style JPEG-compressed TIFF (compression 6) is not supported.");
             default:
                 throw new NotSupportedException($"TIFF compression {compression} is not supported.");
         }
@@ -740,7 +755,7 @@ public sealed partial class TiffDecoder : IImageDecoder
     }
 
     /// <summary>
-    /// Checks a JPEG-compressed page (compression 7). Its segments always decode to 8-bit grey or RGB, so the
+    /// Checks a JPEG-compressed page (compression 7, or the older 6). Its segments always decode to 8-bit grey or RGB, so the
     /// page's own sample layout only has to be plausible.
     /// </summary>
     private static Layout ValidateJpeg(long bits, long spp, int photometric, int planarConfig)
@@ -767,6 +782,77 @@ public sealed partial class TiffDecoder : IImageDecoder
         }
 
         return new Layout((int)bits, spp == 1 ? 1 : 3, false, CompressionJpeg, false, null, false, null);
+    }
+
+    /// <summary>Collects the fields of an old-style JPEG page (compression 6).</summary>
+    private static TiffOldJpegPage ReadOldJpegPage(
+        Dictionary<int, long[]> tags, int width, int height, int samples, bool tiled, DecoderOptions options)
+    {
+        long segmentWidth = tiled ? GetSingle(tags, TagTileWidth, 0) : width;
+        long rows = tiled ? GetSingle(tags, TagTileLength, 0) : GetSingle(tags, TagRowsPerStrip, height);
+        if (!tiled && (rows <= 0 || rows > height))
+        {
+            rows = height;
+        }
+
+        if (segmentWidth <= 0 || rows <= 0 || segmentWidth > int.MaxValue || rows > int.MaxValue)
+        {
+            throw new InvalidImageContentException("Invalid TIFF tile dimensions.");
+        }
+
+        options.EnsureFrameWithinLimits((int)segmentWidth, (int)rows, "TIFF (tiled)");
+        if (!tags.TryGetValue(tiled ? TagTileOffsets : TagStripOffsets, out long[]? offsets))
+        {
+            // A few writers left the strips out and only point at the interchange stream.
+            offsets = tags.TryGetValue(TagJpegInterchangeFormat, out long[]? interchange) && rows == height && !tiled
+                ? interchange
+                : throw new InvalidImageContentException("TIFF page is missing its strip offsets.");
+        }
+
+        long[]? sampling = tags.GetValueOrDefault(TagYCbCrSubSampling);
+        int horizontal = sampling is { Length: >= 2 } ? (int)sampling[0] : 2;
+        int vertical = sampling is { Length: >= 2 } ? (int)sampling[1] : 2;
+        if (horizontal is not (1 or 2 or 4) || vertical is not (1 or 2 or 4))
+        {
+            throw new InvalidImageContentException($"Invalid TIFF chroma subsampling {horizontal}x{vertical}.");
+        }
+
+        return new TiffOldJpegPage(
+            width,
+            height,
+            (int)segmentWidth,
+            (int)rows,
+            offsets,
+            tags.GetValueOrDefault(tiled ? TagTileByteCounts : TagStripByteCounts),
+            tiled,
+            samples,
+            GetSingle(tags, TagJpegInterchangeFormat, 0),
+            GetSingle(tags, TagJpegInterchangeFormatLength, 0),
+            GetSingle(tags, TagJpegRestartInterval, 0),
+            tags.GetValueOrDefault(TagJpegQTables),
+            tags.GetValueOrDefault(TagJpegDcTables),
+            tags.GetValueOrDefault(TagJpegAcTables),
+            horizontal,
+            vertical,
+            ReadReferenceBlackWhite(tags));
+    }
+
+    /// <summary>The ReferenceBlackWhite field, or null when it is absent, unusable or just states the full range.</summary>
+    private static double[]? ReadReferenceBlackWhite(Dictionary<int, long[]> tags)
+    {
+        if (!tags.TryGetValue(TagReferenceBlackWhite, out long[]? packed) || packed.Length != 6)
+        {
+            return null;
+        }
+
+        var values = new double[6];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = (uint)((ulong)packed[i] >> 32) / (double)(uint)packed[i];
+        }
+
+        bool usable = values.All(double.IsFinite) && values[1] > values[0] && values[3] > values[2] && values[5] > values[4];
+        return usable && !values.SequenceEqual([0, 255, 128, 255, 128, 255]) ? values : null;
     }
 
     /// <summary>
@@ -1622,14 +1708,30 @@ public sealed partial class TiffDecoder : IImageDecoder
                     }
 
                     break;
+                case 5 when tag == TagReferenceBlackWhite:
+                    for (int v = 0; v < values.Length; v++)
+                    {
+                        values[v] = PackRational(ReadU32(data, start + (v * 8), bigEndian), ReadU32(data, start + (v * 8) + 4, bigEndian));
+                    }
+
+                    break;
                 default:
                     for (int v = 0; v < values.Length; v++)
                     {
-                        // Rationals and doubles: numerator (or leading word) only; unused by this decoder.
+                        // Rationals and doubles: numerator (or leading word) only; enough for what this decoder uses.
                         values[v] = ReadU32(data, start + (v * 8), bigEndian);
                     }
 
                     break;
+            }
+
+            if (tag == TagReferenceBlackWhite && type != 5)
+            {
+                // Written as integers by old software.
+                for (int v = 0; v < values.Length; v++)
+                {
+                    values[v] = PackRational((uint)Math.Min(values[v], uint.MaxValue), 1);
+                }
             }
 
             tags[tag] = values;
@@ -1637,6 +1739,9 @@ public sealed partial class TiffDecoder : IImageDecoder
 
         return tags;
     }
+
+    /// <summary>Numerator in the upper, denominator in the lower 32 bits.</summary>
+    private static long PackRational(uint numerator, uint denominator) => unchecked((long)(((ulong)numerator << 32) | denominator));
 
     /// <summary>Repacks a BYTE/UNDEFINED tag, materialized as one value per byte, into a byte array.</summary>
     private static byte[] ToBytes(long[] values)

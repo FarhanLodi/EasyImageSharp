@@ -9,8 +9,7 @@ namespace EasyImageSharp;
 /// <para>
 /// Reconstruction of Sub, Average and Paeth is serial in the byte-per-pixel stride - byte <c>i</c> needs the
 /// already-reconstructed byte <c>i - bpp</c> - so a full-width vector pass would read values it has not
-/// produced yet. Those filters instead advance one whole pixel per step, folding all four bytes of a 32-bit
-/// pixel at once with carry-free byte arithmetic. Up carries no such dependency and runs a full vector at a
+/// produced yet. Those filters instead advance one whole pixel per step, computing all of its bytes at once. Up carries no such dependency and runs a full vector at a
 /// time.
 /// </para>
 /// <para>
@@ -105,14 +104,16 @@ internal static class PngFilters
         CopyIfDistinct(source[..Math.Min(bpp, length)], destination);
         int i = bpp;
 
-        if (bpp == 4 && !SimdConfig.ForceScalarFallback && BitConverter.IsLittleEndian)
+        if (bpp is 3 or 4 && length > bpp && !SimdConfig.ForceScalarFallback && BitConverter.IsLittleEndian)
         {
-            for (; i + 4 <= length; i += 4)
+            // The pixel to the left stays in a register, so no step waits for the previous one's store.
+            uint left = bpp == 4
+                ? Unsafe.ReadUnaligned<uint>(ref data)
+                : (uint)(data | (Unsafe.Add(ref data, 1) << 8) | (Unsafe.Add(ref data, 2) << 16));
+            for (; i + 4 <= length; i += bpp)
             {
-                uint value = AddBytes(
-                    Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref input, (uint)i)),
-                    Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref data, (uint)(i - 4))));
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref data, (uint)i), value);
+                left = AddBytes(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref input, (uint)i)), left);
+                StorePixel(ref Unsafe.Add(ref data, (uint)i), left, bpp);
             }
         }
 
@@ -187,15 +188,16 @@ internal static class PngFilters
         }
 
         int j = bpp;
-        if (bpp == 4 && !SimdConfig.ForceScalarFallback && BitConverter.IsLittleEndian)
+        if (bpp is 3 or 4 && length > bpp && !SimdConfig.ForceScalarFallback && BitConverter.IsLittleEndian)
         {
-            for (; j + 4 <= length; j += 4)
+            uint left = bpp == 4
+                ? Unsafe.ReadUnaligned<uint>(ref data)
+                : (uint)(data | (Unsafe.Add(ref data, 1) << 8) | (Unsafe.Add(ref data, 2) << 16));
+            for (; j + 4 <= length; j += bpp)
             {
-                uint mean = AverageBytes(
-                    Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref data, (uint)(j - 4))),
-                    Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref above, (uint)j)));
-                uint value = AddBytes(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref input, (uint)j)), mean);
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref data, (uint)j), value);
+                uint mean = AverageBytes(left, Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref above, (uint)j)));
+                left = AddBytes(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref input, (uint)j)), mean);
+                StorePixel(ref Unsafe.Add(ref data, (uint)j), left, bpp);
             }
         }
 
@@ -225,13 +227,108 @@ internal static class PngFilters
             Unsafe.Add(ref data, (uint)i) = (byte)(Unsafe.Add(ref input, (uint)i) + Unsafe.Add(ref above, (uint)i));
         }
 
-        for (int i = bpp; i < length; i++)
+        int next = bpp;
+        if (SimdConfig.Vector128Enabled && BitConverter.IsLittleEndian)
+        {
+            // Constant pixel sizes, so each call compiles to its own loop without tests on the size.
+            next = bpp switch
+            {
+                3 => UnfilterPaethVector(ref input, ref data, ref above, length, 3),
+                4 => UnfilterPaethVector(ref input, ref data, ref above, length, 4),
+                6 => UnfilterPaethVector(ref input, ref data, ref above, length, 6),
+                8 => UnfilterPaethVector(ref input, ref data, ref above, length, 8),
+                _ => bpp,
+            };
+        }
+
+        for (int i = next; i < length; i++)
         {
             Unsafe.Add(ref data, (uint)i) = (byte)(Unsafe.Add(ref input, (uint)i) + Paeth(
                 Unsafe.Add(ref data, (uint)(i - bpp)),
                 Unsafe.Add(ref above, (uint)i),
                 Unsafe.Add(ref above, (uint)(i - bpp))));
         }
+    }
+
+    /// <summary>
+    /// Undoes the Paeth filter one pixel at a time with every byte of the pixel in its own 16-bit lane, starting from the
+    /// second pixel. Returns the index of the first byte it did not reconstruct.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int UnfilterPaethVector(ref byte input, ref byte data, ref byte above, int length, int bpp)
+    {
+        // A load covers 4 or 8 bytes, which is more than a 3- or 6-byte pixel, so the loop stops while that is in range.
+        int load = bpp <= 4 ? 4 : 8;
+        if (length < load)
+        {
+            return bpp;
+        }
+
+        Vector128<short> a = LoadPixel(ref data, load);
+        Vector128<short> c = LoadPixel(ref above, load);
+        int i = bpp;
+        for (; i <= length - load; i += bpp)
+        {
+            Vector128<short> b = LoadPixel(ref Unsafe.Add(ref above, (uint)i), load);
+
+            // With p = a + b - c: p - a = b - c, p - b = a - c, and p - c is their sum.
+            Vector128<short> pa = b - c;
+            Vector128<short> pb = a - c;
+            Vector128<short> pc = Vector128.Abs(pa + pb);
+            pa = Vector128.Abs(pa);
+            pb = Vector128.Abs(pb);
+            Vector128<short> smallest = Vector128.Min(pc, Vector128.Min(pa, pb));
+            Vector128<short> predictor = Vector128.ConditionalSelect(
+                Vector128.Equals(smallest, pa),
+                a,
+                Vector128.ConditionalSelect(Vector128.Equals(smallest, pb), b, c));
+            a = (LoadPixel(ref Unsafe.Add(ref input, (uint)i), load) + predictor) & Vector128.Create((short)0xFF);
+            c = b;
+
+            ulong pixel = Vector128.Narrow(a.AsUInt16(), a.AsUInt16()).AsUInt64().ToScalar();
+            ref byte target = ref Unsafe.Add(ref data, (uint)i);
+            switch (bpp)
+            {
+                case 3:
+                case 4:
+                    StorePixel(ref target, (uint)pixel, bpp);
+                    break;
+                case 6:
+                    Unsafe.WriteUnaligned(ref target, (uint)pixel);
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref target, 4), (ushort)(pixel >> 32));
+                    break;
+                default:
+                    Unsafe.WriteUnaligned(ref target, pixel);
+                    break;
+            }
+        }
+
+        return i;
+    }
+
+    /// <summary>Loads 4 or 8 bytes, one per 16-bit lane.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> LoadPixel(ref byte source, int bytes)
+        => Vector128.WidenLower(
+            bytes == 4
+                ? Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<uint>(ref source)).AsByte()
+                : Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref source)).AsByte()).AsInt16();
+
+    /// <summary>
+    /// Stores the low 3 or 4 bytes of a pixel, and never a byte more: when filtering in place the byte after the pixel is
+    /// input that has not been read yet.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StorePixel(ref byte destination, uint pixel, int bpp)
+    {
+        if (bpp == 4)
+        {
+            Unsafe.WriteUnaligned(ref destination, pixel);
+            return;
+        }
+
+        Unsafe.WriteUnaligned(ref destination, (ushort)pixel);
+        Unsafe.Add(ref destination, 2) = (byte)(pixel >> 16);
     }
 
     /// <summary>The Paeth predictor of RFC 2083 section 6.6.</summary>

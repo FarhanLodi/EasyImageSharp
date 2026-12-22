@@ -21,6 +21,26 @@ internal sealed class Vp8LBitReader
         this.end = start + length;
     }
 
+    /// <summary>The buffer; positions are absolute offsets into it.</summary>
+    public ReadOnlySpan<byte> Data => this.data;
+
+    /// <summary>Offset just past the last byte of the bitstream.</summary>
+    public int End => this.end;
+
+    /// <summary>Offset of the next byte to load into the window.</summary>
+    public int Position => this.pos;
+
+    /// <summary>Number of unread bits already loaded, that is, bits in front of <see cref="Position"/>.</summary>
+    public int BitsInWindow => this.bitsInWindow;
+
+    /// <summary>Hands the state back after a decoding loop has kept it in locals; bits of <paramref name="window"/> above <paramref name="bitsInWindow"/> must be zero.</summary>
+    public void Restore(int position, ulong window, int bitsInWindow)
+    {
+        this.pos = position;
+        this.window = window;
+        this.bitsInWindow = bitsInWindow;
+    }
+
     /// <summary>Returns the next <paramref name="count"/> bits (at most 32) without consuming them.</summary>
     public uint Peek(int count)
     {

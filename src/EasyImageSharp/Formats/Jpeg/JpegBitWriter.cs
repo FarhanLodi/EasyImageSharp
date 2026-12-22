@@ -82,23 +82,15 @@ internal sealed class JpegBitWriter : IDisposable
         int entry = dcLookup[nbits];
         Put(ref reg, ref free, (((uint)entry >> 8) << nbits) | ((uint)bits & ((1u << nbits) - 1)), (entry & 0xFF) + nbits);
 
-        // AC: find the last nonzero coefficient so the run loop stops early and a single EOB covers the tail.
-        int last = 63;
-        while (last > 0 && Unsafe.Add(ref b, last) == 0)
+        // AC: visit only the nonzero coefficients; the gaps between them are the zero runs.
+        ulong mask = JpegCoefficientMask.NonZero(ref b) & ~1UL;
+        int previous = 0;
+        while (mask != 0)
         {
-            last--;
-        }
-
-        int run = 0;
-        for (int k = 1; k <= last; k++)
-        {
-            int value = Unsafe.Add(ref b, k);
-            if (value == 0)
-            {
-                run++;
-                continue;
-            }
-
+            int k = BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            int run = k - previous - 1;
+            previous = k;
             while (run > 15)
             {
                 int zrl = acLookup[0xF0];
@@ -106,21 +98,14 @@ internal sealed class JpegBitWriter : IDisposable
                 run -= 16;
             }
 
-            magnitude = value;
-            bits = value;
-            if (value < 0)
-            {
-                magnitude = -value;
-                bits = value - 1;
-            }
-
-            nbits = 32 - BitOperations.LeadingZeroCount((uint)magnitude);
+            int value = Unsafe.Add(ref b, k);
+            int sign = value >> 31;
+            nbits = 32 - BitOperations.LeadingZeroCount((uint)((value ^ sign) - sign));
             entry = acLookup[(run << 4) | nbits];
-            Put(ref reg, ref free, (((uint)entry >> 8) << nbits) | ((uint)bits & ((1u << nbits) - 1)), (entry & 0xFF) + nbits);
-            run = 0;
+            Put(ref reg, ref free, (((uint)entry >> 8) << nbits) | ((uint)(value + sign) & ((1u << nbits) - 1)), (entry & 0xFF) + nbits);
         }
 
-        if (last < 63)
+        if (previous < 63)
         {
             int eob = acLookup[0x00];
             Put(ref reg, ref free, (uint)eob >> 8, eob & 0xFF);

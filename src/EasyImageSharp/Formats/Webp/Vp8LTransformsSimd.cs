@@ -1,15 +1,16 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace EasyImageSharp.Formats.Webp;
 
 /// <summary>
 /// Vector versions of the VP8L (lossless) pixel transforms: add / subtract green, the inverse and forward
-/// cross-colour transforms, and the inverse predictor for the modes whose prediction does not depend on the pixel to
-/// the left (black, top, top-right, top-left and the two top-row averages). Those modes read only the row above, so
-/// a whole run of a tile can be reconstructed with vector loads; the remaining modes are inherently serial along the
-/// row and use the scalar code of <see cref="Vp8LDecoder"/>.
+/// cross-colour transforms, and the inverse predictor. Modes that read only the row above (black, top, top-right,
+/// top-left and the two top-row averages) reconstruct several pixels per step; the modes that read the pixel to the
+/// left are serial along the row and work on the four channels of one pixel at a time.
 /// <para>
 /// Each channel is processed exactly as in the scalar code: additions and subtractions modulo 256 are byte-lane
 /// arithmetic (no carry or borrow can cross a channel), the cross-colour deltas are evaluated in 32-bit lanes with
@@ -21,6 +22,34 @@ internal static class Vp8LTransformsSimd
 {
     /// <summary>True when the kernels may run.</summary>
     public static bool IsEnabled => SimdConfig.Vector128Enabled && BitConverter.IsLittleEndian;
+
+    // ----- Channel order -----
+
+    /// <summary>Turns pixels held as 0xAARRGGBB values into R, G, B, A byte order, in place.</summary>
+    public static void ArgbToRgba(Span<uint> pixels)
+    {
+        ref uint data = ref MemoryMarshal.GetReference(pixels);
+        int i = 0;
+        if (IsEnabled)
+        {
+            Vector128<uint> greenAlpha = Vector128.Create(0xff00ff00u);
+            Vector128<uint> low = Vector128.Create(0x000000ffu);
+            for (; i <= pixels.Length - Vector128<uint>.Count; i += Vector128<uint>.Count)
+            {
+                Vector128<uint> value = Vector128.LoadUnsafe(ref data, (nuint)i);
+                Vector128<uint> red = Vector128.ShiftRightLogical(value, 16) & low;
+                Vector128<uint> blue = Vector128.ShiftLeft(value & low, 16);
+                ((value & greenAlpha) | red | blue).StoreUnsafe(ref data, (nuint)i);
+            }
+        }
+
+        for (; i < pixels.Length; i++)
+        {
+            uint value = pixels[i];
+            uint swapped = (value & 0xff00ff00u) | ((value >> 16) & 0xff) | ((value & 0xff) << 16);
+            pixels[i] = BitConverter.IsLittleEndian ? swapped : BinaryPrimitives.ReverseEndianness(swapped);
+        }
+    }
 
     // ----- Green -----
 
@@ -247,6 +276,146 @@ internal static class Vp8LTransformsSimd
             };
             Unsafe.Add(ref current, i) = AddPixels(Unsafe.Add(ref current, i), prediction);
         }
+    }
+
+    /// <summary>
+    /// <see cref="PredictRun"/> for the modes that read the pixel to the left. The row is serial, but the four channels
+    /// of a pixel are predicted together and the left pixel stays in a register instead of being read back.
+    /// </summary>
+    public static void PredictRunFromLeft(uint[] pixels, int start, int count, int width, int mode)
+    {
+        ref uint current = ref MemoryMarshal.GetReference(pixels.AsSpan(start, count));
+        ref uint above = ref MemoryMarshal.GetReference(pixels.AsSpan(start - width - 1, count + 2));
+        uint left = pixels[start - 1];
+        switch (mode)
+        {
+            case 1:
+                for (int i = 0; i < count; i++)
+                {
+                    ref uint pixel = ref Unsafe.Add(ref current, i);
+                    pixel = left = AddPixels(pixel, left);
+                }
+
+                break;
+
+            case 5:
+                for (int i = 0; i < count; i++)
+                {
+                    ref uint pixel = ref Unsafe.Add(ref current, i);
+                    uint prediction = Average2(Average2(left, Unsafe.Add(ref above, i + 2)), Unsafe.Add(ref above, i + 1));
+                    pixel = left = AddPixels(pixel, prediction);
+                }
+
+                break;
+
+            case 6:
+            case 7:
+                ref uint other = ref Unsafe.Add(ref above, mode - 6);
+                for (int i = 0; i < count; i++)
+                {
+                    ref uint pixel = ref Unsafe.Add(ref current, i);
+                    pixel = left = AddPixels(pixel, Average2(left, Unsafe.Add(ref other, i)));
+                }
+
+                break;
+
+            case 10:
+                for (int i = 0; i < count; i++)
+                {
+                    ref uint pixel = ref Unsafe.Add(ref current, i);
+                    uint prediction = Average2(
+                        Average2(left, Unsafe.Add(ref above, i)),
+                        Average2(Unsafe.Add(ref above, i + 1), Unsafe.Add(ref above, i + 2)));
+                    pixel = left = AddPixels(pixel, prediction);
+                }
+
+                break;
+
+            case 11:
+                SelectRun(ref current, ref above, left, count);
+                break;
+
+            case 12:
+            {
+                Vector128<short> accumulator = Widen(left);
+                Vector128<short> topLeft = Widen(above);
+                for (int i = 0; i < count; i++)
+                {
+                    ref uint pixel = ref Unsafe.Add(ref current, i);
+                    Vector128<short> top = Widen(Unsafe.Add(ref above, i + 1));
+                    left = AddPixels(pixel, Clip(accumulator + top - topLeft));
+                    pixel = left;
+                    accumulator = Widen(left);
+                    topLeft = top;
+                }
+
+                break;
+            }
+
+            case 13:
+                for (int i = 0; i < count; i++)
+                {
+                    ref uint pixel = ref Unsafe.Add(ref current, i);
+                    Vector128<short> average = Widen(Average2(left, Unsafe.Add(ref above, i + 1)));
+                    Vector128<short> difference = average - Widen(Unsafe.Add(ref above, i));
+
+                    // Halve toward zero, as the integer division of the format's definition does.
+                    Vector128<short> half = Vector128.ShiftRightArithmetic(difference - Vector128.ShiftRightArithmetic(difference, 15), 1);
+                    pixel = left = AddPixels(pixel, Clip(average + half));
+                }
+
+                break;
+
+            default:
+                // Modes 14 and 15 are unused by the format and predict opaque black.
+                PredictRun(pixels, start, count, width, 0);
+                break;
+        }
+    }
+
+    /// <summary>Mode 11: the left or the top pixel, whichever is closer to the gradient estimate.</summary>
+    private static void SelectRun(ref uint current, ref uint above, uint left, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            ref uint pixel = ref Unsafe.Add(ref current, i);
+            uint topLeft = Unsafe.Add(ref above, i);
+            uint top = Unsafe.Add(ref above, i + 1);
+            uint prediction = Distance(left, topLeft) <= Distance(top, topLeft) ? top : left;
+            pixel = left = AddPixels(pixel, prediction);
+        }
+    }
+
+    /// <summary>Sum of the absolute differences of the four channels.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Distance(uint a, uint b)
+    {
+        Vector128<byte> x = Vector128.CreateScalar(a).AsByte();
+        Vector128<byte> y = Vector128.CreateScalar(b).AsByte();
+        if (Sse2.IsSupported)
+        {
+            return Sse2.SumAbsoluteDifferences(x, y).AsUInt32().ToScalar();
+        }
+
+        Vector128<ushort> difference = Vector128.WidenLower(Vector128.Max(x, y) - Vector128.Min(x, y));
+        return Vector128.Sum(difference);
+    }
+
+    /// <summary>The four channels of a pixel as 16-bit lanes; the upper lanes are zero.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> Widen(uint pixel) => Vector128.WidenLower(Vector128.CreateScalar(pixel).AsByte()).AsInt16();
+
+    /// <summary>Clamps the four low lanes to a byte each and packs them into a pixel.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Clip(Vector128<short> channels)
+    {
+        if (Sse2.IsSupported)
+        {
+            return Sse2.PackUnsignedSaturate(channels, channels).AsUInt32().ToScalar();
+        }
+
+        Vector128<ushort> clamped = Vector128.Min(Vector128.Max(channels, Vector128<short>.Zero), Vector128.Create((short)255)).AsUInt16();
+        return Vector128.Narrow(clamped, clamped).AsUInt32().ToScalar();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

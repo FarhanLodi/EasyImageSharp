@@ -48,8 +48,10 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          # DocFX loads the projects for net10.0 only; the 10.0 SDK is all it needs.
-          dotnet-version: 10.0.x
+          # DocFX loads the projects for net10.0; restoring them also needs the 11.0 SDK for net11.0.
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # Restores DocFX from .config/dotnet-tools.json, stages the repository Markdown and builds the site
       # into docs/site/_site. DocFX warnings (mostly links to files the site does not publish) are

@@ -33,7 +33,7 @@ By participating you agree to abide by the [Code of Conduct](CODE_OF_CONDUCT.md)
 
 | Requirement | Version | Needed for |
 |---|---|---|
-| .NET SDK | **10.0** | building and testing everything (the only target framework since 1.3.1) |
+| .NET SDK | **11.0**, plus the 10.0 runtime | building and testing everything (`net10.0` and `net11.0`) |
 | Python | **3.11+** | regenerating the test fixtures (optional; only when you touch them) |
 | Pillow, NumPy | Pillow 11, NumPy 2 | ditto |
 
@@ -87,9 +87,9 @@ dotnet test tests/EasyImageSharp.Tests -c Release
 dotnet test tests/EasyImageSharp.Tests -c Release --filter FullyQualifiedName~CodecRoundtripTests
 ```
 
-Every project targets `net10.0` only. Version 1.3.1 dropped `net8.0`; the intentional removal is
-recorded in each published package's `CompatibilitySuppressions.xml`, so package validation still checks
-everything else against the 1.2.0 baseline.
+The packages and their tests target `net10.0` and `net11.0`, so building needs the .NET 11 SDK; pass `-f` to
+test one framework. Samples, benchmarks, fuzzing and tools target `net10.0` only. Package
+validation checks every package against the published 1.3.1 baseline.
 
 ### The AI tests
 
@@ -425,7 +425,7 @@ default are all breaking. Say so explicitly in the pull request and in `CHANGELO
 wait for the next major version.
 
 **How it is enforced.** `Microsoft.CodeAnalysis.PublicApiAnalyzers` tracks the surface as text files in
-the repository, one pair per project:
+the repository, one pair per project and target framework (`net11.0` sits next to `net10.0`):
 
 ```
 src/EasyImageSharp/PublicAPI/net10.0/PublicAPI.Shipped.txt      the surface that has already shipped
@@ -435,8 +435,7 @@ src/EasyImageSharp.AI/PublicAPI/net10.0/...                     the same pair fo
 
 Every public member must appear in one of them. `RS0016` fails the build on a member that appears in
 neither, so this is enforced by the compiler rather than by review: add your new members to
-`PublicAPI.Unshipped.txt` **for both target frameworks**, unless the member genuinely exists on only
-one. The analyzer ships a code fix (`Add to public API`, with `Fix All` over the project), or:
+`PublicAPI.Unshipped.txt` **for both target frameworks**. The analyzer ships a code fix (`Add to public API`, with `Fix All` over the project), or:
 
 ```bash
 dotnet format analyzers src/EasyImageSharp/EasyImageSharp.csproj --diagnostics RS0016 --severity warn
