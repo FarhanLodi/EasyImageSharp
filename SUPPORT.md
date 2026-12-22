@@ -53,7 +53,8 @@ fixes go into the newest line only; upgrading within a major version is meant to
 
 | Release line | Status | Fixes | Security fixes until |
 |---|---|---|---|
-| 1.3.x | Current | Bugs and security | Six months after 1.4.0 ships |
+| 1.4.x | Current | Bugs and security | Six months after 1.5.0 ships |
+| 1.3.x | Security only | Security | 2027-06-22 (six months after 1.4.0, released 2026-12-22) |
 | 1.2.x | Security only | Security | 2027-05-15 (six months after 1.3.1, released 2026-11-15) |
 | 1.1.x | Security only | Security | 2027-04-14 (six months after 1.2.0, released 2026-10-14) |
 | 1.0.x | Security only | Security | 2027-03-03 (six months after 1.1.0, released 2026-09-03) |

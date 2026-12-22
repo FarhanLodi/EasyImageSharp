@@ -33,9 +33,10 @@ image.SaveAsWebp("thumbnail.webp");
 
 ## What's new
 
-**1.4.0** adds a .NET 11 build of every package next to the .NET 10 one.
+**1.4.0** adds a .NET 11 build of every package next to the .NET 10 one, reads old-style JPEG-compressed TIFF,
+writes smaller JPEG files by default, and makes JPEG and WebP encoding, resizing and WebP decoding faster.
 
-**1.3.1** is the current release on NuGet. It added HDR and OpenEXR codecs, 12-bit, lossless and
+**1.3.1** added HDR and OpenEXR codecs, 12-bit, lossless and
 arithmetic-coded JPEG, BigTIFF writing, IPTC metadata, row-streaming `Image.Transcode`, managed vector
 drawing and font text, tone mapping, LUTs, denoising, smart crop, watermarks, placeholder hashes, quality
 metrics, telemetry, new AI operations, the `EasyImageSharp.Codecs` package (AVIF, JPEG XL and LittleCMS) and
